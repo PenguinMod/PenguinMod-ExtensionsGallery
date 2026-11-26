@@ -643,6 +643,14 @@ export default [
         creator: "NishiOwO",
         isGitHub: true,
     },
+    {
+        name: "Tiles",
+        description: "Create your dream gallery using HTML",
+        code: "Axolay/tiles.js",
+        banner: "Axolay/tiles.png",
+        creator: "Axolay",
+        isGitHub: true,
+    },
     /*{
         name: "PenguinAI",
         description: "Talk to AI! Use Models like DALL-E-3, GPT, LLama, Claude, and more!",

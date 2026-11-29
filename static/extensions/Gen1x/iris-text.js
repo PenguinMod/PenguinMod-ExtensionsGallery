@@ -1855,8 +1855,14 @@ Enjoy!! :D
         async function registerFont(message) {
             let added = 0;
             for (const face of message.faces) {
+                // decode base64-encoded font data to fix Edge crashes
+                // small performance cost, sadly, but it's better than nothing
+                // also thank you doodles :D
+                const base64 = face.src.match(/;base64,([^"')]+)/)?.[1];
+                const source = base64 ? Uint8Array.fromBase64(base64).buffer : face.src;
+
                 try {
-                    const fontFace = new FontFace(message.id, face.src, {
+                    const fontFace = new FontFace(message.id, source, {
                         weight: face.weight,
                         style: face.style,
                         stretch: face.stretch,

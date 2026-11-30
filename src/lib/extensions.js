@@ -656,7 +656,7 @@ export default [
         documentation: "WebAssembly",
         unstableReason: "Contains WebAssembly features that are not yet supported in all browsers.",
     },
-    /*{
+    {
         name: "WebAssembly",
         description: "A way to interface with Javascript's WebAssembly API from PenguinMod! Javascript V2 extension heavily recommended.",
         code: "AndrewGaming587/agWASM.js",
@@ -668,7 +668,7 @@ export default [
         unstable: true,
         documentation: "WebAssembly",
         unstableReason: "Contains WebAssembly features that are not yet supported in all browsers.",
-    },*/
+    },
     /*{
         name: "PenguinAI",
         description: "Talk to AI! Use Models like DALL-E-3, GPT, LLama, Claude, and more!",

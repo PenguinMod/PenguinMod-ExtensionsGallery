@@ -47,7 +47,7 @@
         };
         function span(text) {
             let el = document.createElement('span')
-            el.innerHTML = text
+            el.textContent = text
             el.style.display = 'hidden'
             el.style.whiteSpace = 'nowrap'
             el.style.width = '100%'
@@ -184,7 +184,7 @@
                 // console.log(this)
                 if (!this.done) throw new ReferenceError("This WASM module instance has not finished instantiating yet!");
                 if (!this.exports[name]) return null;
-                return this.exports[name](...args)
+                return wrap(this.exports[name](...args))
             }
             getWrappedExport(name) {
                 // console.log(this)
@@ -338,12 +338,7 @@
             }
             set(value) {
                 if (vm.jwInt?.Type && value instanceof vm.jwInt.Type) value = value.number;
-                let type = typeof this.global.value;
-                if (type === "bigint") {
-                    if (typeof value !== "bigint") this.global.value = BigInt(value);
-                } else {
-                    if (typeof value !== "number") this.global.value = Number(value);
-                }
+                this.global.value = typeof this.global.value === "bigint" ? BigInt(value) : Number(value)
             }
         }
         
@@ -1407,7 +1402,7 @@
                             }
                         },
                         tableNew: (generator, block) => {
-                            
+                            if (!["anyfunc","externref"].includes(block.fields.TYPE.value)) throw new TypeError(`${block.fields.TYPE.value} is not a valid table type.`)
                             return {
                                 kind: 'input',
                                 size: generator.descendInputOfBlock(block, 'SIZE'),
@@ -1415,7 +1410,7 @@
                             }
                         },
                         tableNewMax: (generator, block) => {
-                            
+                            if (!["anyfunc","externref"].includes(block.fields.TYPE.value)) throw new TypeError(`${block.fields.TYPE.value} is not a valid table type.`)
                             return {
                                 kind: 'input',
                                 size: generator.descendInputOfBlock(block, 'SIZE'),
@@ -1425,7 +1420,7 @@
                             }
                         },
                         tableNewDefault: (generator, block) => {
-                            
+                            if (!["anyfunc","externref"].includes(block.fields.TYPE.value)) throw new TypeError(`${block.fields.TYPE.value} is not a valid table type.`)
                             return {
                                 kind: 'input',
                                 size: generator.descendInputOfBlock(block, 'SIZE'),
@@ -1434,7 +1429,7 @@
                             }
                         },
                         tableNewMaxDefault: (generator, block) => {
-                            
+                            if (!["anyfunc","externref"].includes(block.fields.TYPE.value)) throw new TypeError(`${block.fields.TYPE.value} is not a valid table type.`)
                             return {
                                 kind: 'input',
                                 size: generator.descendInputOfBlock(block, 'SIZE'),
@@ -1462,7 +1457,7 @@
                             }
                         },
                         globalNewMutable: (generator, block) => {
-                            
+                            if (!["i32","i64","f32","f64"].includes(block.fields.TYPE.value)) throw new TypeError(`${block.fields.TYPE.value} is not a valid global type.`)
                             return {
                                 kind: 'input',
                                 type: block.fields.TYPE.value,
@@ -1471,7 +1466,7 @@
                             }
                         },
                         globalNewImmutable: (generator, block) => {
-                            
+                            if (!["i32","i64","f32","f64"].includes(block.fields.TYPE.value)) throw new TypeError(`${block.fields.TYPE.value} is not a valid global type.`)
                             return {
                                 kind: 'input',
                                 type: block.fields.TYPE.value,
@@ -1502,6 +1497,7 @@
                             }
                         },
                         jsV2Func: (generator, block) => {
+                            if (!vm.runtime?.ext_SPjavascriptV2?.isEditorUnsandboxed) throw new Error("Tried to compile a script containing a JSV2 required block, but JSV2 isn't unsandboxed!")
                             return {
                                 kind: 'input',
                                 name: generator.descendInputOfBlock(block, 'NAME'),

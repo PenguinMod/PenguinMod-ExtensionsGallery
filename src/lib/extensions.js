@@ -648,7 +648,8 @@ export default [
         description: "Create your dream gallery using HTML",
         code: "Axolay/tiles.js",
         banner: "Axolay/tiles.png",
-        creator: "Axolay",
+        creatorAlias: "Axolay",
+        creator: "greedyallay",
         isGitHub: true,
     },
     /*{

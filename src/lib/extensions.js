@@ -651,7 +651,7 @@ export default [
         creatorAlias: "Axolay",
         creator: "greedyallay",
         isGitHub: true,
-    }
+    },
     {
         name: "WebAssembly",
         description: "A way to interface with Javascript's WebAssembly API from PenguinMod! Javascript V2 extension heavily recommended.",

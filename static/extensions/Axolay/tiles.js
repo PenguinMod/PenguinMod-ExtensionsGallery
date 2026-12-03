@@ -1,7 +1,10 @@
   // name: Tiles
   // by: Axolay
 
-  const credits = {
+  (function (Scratch) {
+    'use strict'
+
+    const credits = {
     version: 1.3,
     whatsnew: `-fixed filter effects overriding old ones\n-added hovering and holding down detection`,
   }
@@ -94,15 +97,12 @@
     `
   document.body.appendChild(style);
 
+    const buttons = new Map()
 
-
-  (function (Scratch) {
-    'use strict'
-
+    buttons.set("clickedButtons", {})
+    buttons.set("hoveredButtons", {})
+    buttons.set("heldButtons", {})
         
-    let clickedButtons = {}
-    let hoveredButtons = {}
-    let heldButtons = {}
     let mouse = {}
     let panel
     let searchBar
@@ -115,31 +115,18 @@
 
 
     addEventListener('pointerdown', (e) => {
-      clickedButtons = {}
+      buttons.set("clickedButtons", {})
     })
 
     addEventListener('pointerup', (e) => {
-      heldButtons = {}
-    })
-
-
-    addEventListener('mousemove', (mouse) => {
-      mousePos = mouse
-      if(scrolling) {
-        console.log(scroll + mouse.y)
-        panel.scrollTop = scroll + mouseY
-      }
-    })
-
-    addEventListener('mouseup', (e) => {
-      scrolling = false
+      buttons.set("heldButtons", {})
     })
 
     function detect(NAME, INTERACTION) {
         switch(INTERACTION) {
-          case "clicked": if(clickedButtons[NAME]) { return clickedButtons[NAME] } break;
-          case "entered": if(hoveredButtons[NAME]) { return hoveredButtons[NAME] } break;
-          case "held": if(heldButtons[NAME]) { return heldButtons[NAME] } break;
+          case "clicked": if(buttons.get("clickedButtons")[NAME]) { return buttons.get("clickedButtons")[NAME] } break;
+          case "entered": if(buttons.get("hoveredButtons")[NAME]) { return buttons.get("hoveredButtons")[NAME] } break;
+          case "held": if(buttons.get("heldButtons")[NAME]) { return buttons.get("heldButtons")[NAME] } break;
           default: return ""
         }
     }
@@ -178,7 +165,7 @@
     class axTiles {
       getInfo() {
         return {
-          id: 'tiles',
+          id: 'axTiles',
           name: 'Tiles',
           color1: '#e93a3aff',
           color2: '#bb2d2dff',
@@ -507,18 +494,6 @@
                 }
               }
           },
-            {
-              opcode: 'run',
-              blockType: Scratch.BlockType.COMMAND,
-              text: 'run custom js [CODE]',
-              arguments: {
-                CODE: {
-                  type: Scratch.ArgumentType.STRING,
-                  defaultValue: 'alert("ok")'
-                }
-              }
-          },
-
           {
               opcode: 'setMaxHeight',
               blockType: Scratch.BlockType.COMMAND,
@@ -664,17 +639,17 @@
         card.appendChild(desc)
 
         card.addEventListener('click', () => {
-          clickedButtons[ID] = true
+          buttons.get("clickedButtons")[ID] = true
         })
 
         card.addEventListener('mouseenter', (e) => {
-          hoveredButtons[ID] = true
+          buttons.get("hoveredButtons")[ID] = true
         })
         card.addEventListener('mouseleave', (e) => {
-          delete hoveredButtons[ID]
+          delete buttons.get("hoveredButtons")[ID]
         })
         card.addEventListener('mousedown', (e) => {
-          heldButtons[ID] = true
+          buttons.get("heldButtons")[ID] = true
         })
 
         options.addEventListener('click' , () => {
@@ -702,9 +677,9 @@
       removeWindow() {
         const window = document.getElementById('window')
         if(window) {
-        clickedButtons = {}
-        heldButtons = {}
-        hoveredButtons = {}
+        buttons.set("clickedButtons", {})
+        buttons.set("heldButtons", {})
+        buttons.set("hoveredButtons", {})
         window.remove()
         }
 
@@ -745,28 +720,31 @@
       }
 
       getClicked({NAME, INTERACTION}) {
-        if(NAME !== '') { return a(NAME, INTERACTION) }
+        if(NAME !== '') { return detect(NAME, INTERACTION) }
       }
       getClicked1({NAME, INTERACTION}) {
-        if(NAME !== '') { return a(NAME, INTERACTION) }
+        if(NAME !== '') { return detect(NAME, INTERACTION) }
       }
       getClicked2({NAME, INTERACTION}) {
-        if (NAME !== '') { return a(NAME, INTERACTION) }
+        if (NAME !== '') { return detect(NAME, INTERACTION) }
       }
 
       getClicked3({NAME, INTERACTION}) {
       if (NAME !== '') {
+        const clicked = buttons.get("clickedButtons")
+        const hovered = buttons.get("hoveredButtons")
+        const held = buttons.get("heldButtons")
         switch(INTERACTION) {
-          case "clicked": return Object.keys(clickedButtons).some(key => clickedButtons[key]); break
-          case "entered": return Object.keys(hoveredButtons).some(key => hoveredButtons[key]); break
-          case "held": return Object.keys(heldButtons).some(key => heldButtons[key]); break
+          case "clicked": return Object.keys().some(key => clicked[key]); break
+          case "entered": return Object.keys(hovered).some(key => hovered[key]); break
+          case "held": return Object.keys(held).some(key => held[key]); break
           default: return ""
         }
       }
       }
 
       debug() {
-        return [clickedButtons, heldButtons, hoveredButtons]
+        return [buttons.get("clickedButtons"), buttons.get("heldButtons"), buttons.get("hoveredButtons")]
       }
       
       addTitle({NAME}) {
@@ -837,15 +815,8 @@
           case "what's new": {
             return credits.whatsnew
           }
-          case "credits": {
-            return credits.list
-          }
         }
         return CREDITS
-      }
-
-      run({CODE}) {
-        eval(CODE)
       }
     }
     Scratch.extensions.register(new axTiles())

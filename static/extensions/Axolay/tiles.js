@@ -11,7 +11,7 @@
 
   const style = document.createElement('style')
   style.textContent = `
-    .tile {
+    .axoTile {
       background-color: rgb(58, 58, 58);
       padding: 5px;
       width: 110px;
@@ -31,7 +31,7 @@
       user-drag: none;
     }
 
-    .tile:hover {
+    .axoTile:hover {
       cursor: pointer;
     }
 
@@ -40,24 +40,24 @@
       display: absolute;
       }
 
-    .tile:active {
+    .axoTile:active {
       filter: brightness(.75);
       transition: 0s;
     }
 
-    .thumb {
+    .axoThumb {
       width: 100%;
       aspect-ratio: 16/9;
       user-drag: none;
     }
-    .title {
+    .axoTitle {
       font-size: 15px;
       color: white;
     }
-    .desc {
+    .axoDesc {
       font-size: 10px;
     }
-    #window {
+    #axoWindow {
       display: grid;
       grid-template-columns: repeat(auto-fill, 120px);
       align-content: start;
@@ -80,7 +80,7 @@
       width: 100%;
       background-color: blue;
     }
-    .titleDivider {
+    .axoTitleDivider {
         font-size = '30px';
         font-weight = '50px';
         margin-left: 10px;
@@ -135,10 +135,10 @@
       const input = document.createElement("input")
       const pane = document.createElement("div")
 
-      pane.className = "searchPane"
-      input.className = "searchBar"
+      pane.className = "axoSearchPane"
+      input.className = "axoSearchBar"
       pane.appendChild(input)
-      document.getElementById('window').appendChild(pane)
+      document.getElementById('axoWindow').appendChild(pane)
 
       searchBar = pane
 
@@ -165,7 +165,7 @@
     class axTiles {
       getInfo() {
         return {
-          id: 'axTiles',
+          id: 'axoTiles',
           name: 'Tiles',
           color1: '#e93a3aff',
           color2: '#bb2d2dff',
@@ -582,7 +582,7 @@
       }
 
       initialise({X, Y, WIDTH, HEIGHT}) {
-        if(document.getElementById('window') == null) {
+        if(document.getElementById('axoWindow') == null) {
           panel = document.createElement("div")
           panel.style = `
           width: ${WIDTH};
@@ -596,7 +596,7 @@
           top: ${Y}px
           `
           panel.style.pointerEvents = 'auto';
-          panel.id = 'window'
+          panel.id = 'axoWindow'
           Scratch.renderer.addOverlay(panel, "scale")
 
           //panel.addEventListener("mousedown", () => { this didnt work yet, might readd later
@@ -620,19 +620,19 @@
               } else {
           thumb.src = THUMB
         }
-        thumb.id = `${ID}-thumb`
+        thumb.id = `${ID}-axoThumb`
 
 
         
         desc.textContent = DESC
         title.textContent = TITLE.replace(/greedy\s*allay/gi, "Axolay"); //backwards compatibility >:3
 
-        title.className = 'title'
-        card.className = 'tile'
-        desc.className = 'desc'
-        thumb.className = 'thumb'
+        title.className = 'axoTitle'
+        card.className = 'axoTile'
+        desc.className = 'axoDesc'
+        thumb.className = 'axoThumb'
 
-        card.id = `card${ID}`
+        card.id = `axoCard${ID}`
 
         card.appendChild(thumb)
         card.appendChild(title)
@@ -654,12 +654,12 @@
 
         options.addEventListener('click' , () => {
           const list = document.createElement('div')
-          list.className = 'list'
+          list.className = 'axoList'
 
           for(let i = 0; i < menu.length; i++) {
             const item = document.createElement('div')
             item.textContent = menu[i]
-            item.className = 'item'
+            item.className = 'axoItem'
             
             list.appendChild(item)
           }
@@ -671,11 +671,11 @@
           console.log(mouse.x+mouse.y)
         Scratch.renderer.addOverlay(list, "scale")
         })
-        document.getElementById('window').appendChild(card)
+        document.getElementById('axoWindow').appendChild(card)
       }
 
       removeWindow() {
-        const window = document.getElementById('window')
+        const window = document.getElementById('axoWindow')
         if(window) {
         buttons.set("clickedButtons", {})
         buttons.set("heldButtons", {})
@@ -715,7 +715,7 @@
       }
 
       removeTile({ID}) {
-        const element = document.getElementById(`card${ID}`)
+        const element = document.getElementById(`axoCard${ID}`)
         if(element) { element.remove() }
       }
 
@@ -752,9 +752,9 @@
         const hr = document.createElement('hr')
         const br = document.createElement('br')
         const container = document.createElement('div')
-        title.className = 'titleDivider'
+        title.className = 'axoTitleDivider'
         title.textContent = NAME
-        const window = document.getElementById('window')
+        const window = document.getElementById('axoWindow')
         container.style.display = 'block'
         container.style.width = '100%'
         container.appendChild(br)
@@ -764,7 +764,7 @@
         
       }
       addLine({ID, TEXT, CSS}) {
-        const card = document.getElementById(`card${ID}`)
+        const card = document.getElementById(`axoCard${ID}`)
         const el = document.createElement('span')
         el.textContent = TEXT
         el.style = CSS
@@ -785,7 +785,7 @@
       }
 
       setThumb({ID, THUMB}) {
-        const thumb = document.getElementById(`${ID}-thumb`)
+        const thumb = document.getElementById(`${ID}-axoThumb`)
         thumb.src = THUMB
       }
 
@@ -796,11 +796,11 @@
         switch(SEARCHBARMODE) {
           case "static": {
           destroySearchBar()
-            createSearchBar(document.getElementById("window"))
+            createSearchBar(document.getElementById("axoWindow"))
           }
           case "embedded": {
           destroySearchBar()
-            createSearchBar(document.getElementById("window"))
+            createSearchBar(document.getElementById("axoWindow"))
           }
         }
         }

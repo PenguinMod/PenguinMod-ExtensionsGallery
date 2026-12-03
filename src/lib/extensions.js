@@ -715,6 +715,7 @@ export default [
         banner: "Gen1x/mw-placeholder.avif",
         creator: "G1nX",
     },
+    */
     {
         name: "Cats Facts",
         description: "Explore cats with offline facts, breed information, age conversion, name generators, personalities and playful cat sound simulations!",
@@ -723,5 +724,4 @@ export default [
         creator: "mmangaming999",
         isGitHub: true,
     },
-    */
 ];

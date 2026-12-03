@@ -812,20 +812,9 @@
       }
 
       setSearchBar({SEARCHBARMODE} ) {
-        if(SEARCHBARMODE == "disabled") {
-          destroySearchBar()
-        } else {
-        switch(SEARCHBARMODE) {
-          case "static": {
-          destroySearchBar()
-            createSearchBar(document.getElementById("window"))
-          }
-          case "embedded": {
-          destroySearchBar()
-            createSearchBar(document.getElementById("window"))
-          }
-        }
-        }
+        destroySearchBar()
+        if(SEARCHBARMODE == "disabled") return;
+        createSearchBar(document.getElementById("window"))
 
       }
 

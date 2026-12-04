@@ -6,6 +6,7 @@ Code inspiration:
 - Tween Extension by JeremyGamer13
 
 Special thanks to SharkPool for helping me find bugs!
+Supports both PenguinMod (fully) and NitroBolt (mostly)
 
 Enjoy!! :D
 */
@@ -281,6 +282,10 @@ Enjoy!! :D
         scratchId, archivoId, archivoBlackId
     ];
 
+    function availableBuiltInFontIds() {
+        return fontIds.filter(id => documentHasFontFace(id));
+    }
+
     // in case the rendering screws up:
     const fontFallbacks = {
         [sansSerifId]: 'sans-serif',
@@ -315,8 +320,8 @@ Enjoy!! :D
     }
 
     function randomFontOtherThan(currentFont) {
-        const others = fontIds.filter(id => id !== currentFont);
-        return others[Math.floor(Math.random() * others.length)];
+        const others = availableBuiltInFontIds().filter(id => id !== currentFont);
+        return others.length ? others[Math.floor(Math.random() * others.length)] : currentFont;
     }
 
     function buildFontMenuItems() {
@@ -376,12 +381,12 @@ Enjoy!! :D
                 text: 'Archivo Black',
                 value: archivoBlackId
             }
-        ];
+        ].filter(font => documentHasFontFace(font.value));
 
         const customFonts = [];
         Array.from(document.fonts).forEach(face => {
-            const family = face.family.replace(/^["']|["']$/g, '');
-            if (!fontIds.includes(family) && !customFonts.some(f => f.value === family)) {
+            const family = faceFamilyName(face);
+            if (!fontIds.includes(family) && !customFonts.some(f => f.value === family) && isTextFontFamily(family)) {
                 customFonts.push({
                     text: family,
                     value: family
@@ -399,11 +404,75 @@ Enjoy!! :D
         ];
     }
 
-            const knownTags = ['color', 'b', 'i', 'u', 's', 'size', 'font', 'gradient', 'blur', 'shadow', 'border', 'layer', 'effect', 'perspective', 'dimensions', 'arrange'];
+    const knownTags = ['color', 'b', 'i', 'u', 's', 'size', 'font', 'gradient', 'blur', 'shadow', 'border', 'layer', 'effect', 'perspective', 'dimensions', 'arrange'];
     const selfClosingTags = ['wait'];
-    const tagRe = /(?<!\\)((?:\\\\)*)\[(\/?)([a-z0-9_-]+)(?:=([^\]]+))?\]/gi;
-    const tagReStrip = /(?<!\\)((?:\\\\)*)\[(\/?)([a-z0-9_-]+)(?:=([^\]]+))?\]/gi;
+    const tagBodyRe = /^(\/?)([a-z0-9_-]+)(?:=([\s\S]+))?$/i;
     const escapedTagRe = /(\\+)(?=[\[\]])/g;
+
+    function findTagEnd(text, start, respectQuotes) {
+        let depth = 0;
+        let quote = '';
+        let backslashes = 0;
+        for (let i = start + 1; i < text.length; i++) {
+            const char = text[i];
+            if (char === '\\') {
+                backslashes++;
+                continue;
+            }
+            const escaped = backslashes % 2 === 1;
+            backslashes = 0;
+            if (respectQuotes && !escaped) {
+                if (quote) {
+                    if (char === quote) quote = '';
+                    continue;
+                }
+                if (char === '"' || char === "'" || char === '`') {
+                    quote = char;
+                    continue;
+                }
+            } else if (respectQuotes && quote) {
+                continue;
+            }
+            if (escaped) continue;
+            if (char === '[') {
+                depth++;
+            } else if (char === ']') {
+                if (depth === 0) return i;
+                depth--;
+            }
+        }
+        return -1;
+    }
+
+    function findNextTag(text, fromIndex) {
+        let bracketIndex = text.indexOf('[', fromIndex);
+        while (bracketIndex !== -1) {
+            let prefixStart = bracketIndex;
+            while (prefixStart > 0 && text[prefixStart - 1] === '\\') prefixStart--;
+            const backslashCount = bracketIndex - prefixStart;
+            if (backslashCount % 2 === 0) {
+                let end = findTagEnd(text, bracketIndex, true);
+                if (end === -1) end = findTagEnd(text, bracketIndex, false);
+                if (end !== -1) {
+                    const body = text.slice(bracketIndex + 1, end);
+                    const parsed = tagBodyRe.exec(body);
+                    if (parsed && (parsed[3] === undefined || parsed[3].length > 0)) {
+                        const match = [
+                            text.slice(prefixStart, end + 1),
+                            text.slice(prefixStart, bracketIndex),
+                            parsed[1],
+                            parsed[2],
+                            parsed[3]
+                        ];
+                        match.index = prefixStart;
+                        return match;
+                    }
+                }
+            }
+            bracketIndex = text.indexOf('[', bracketIndex + 1);
+        }
+        return null;
+    }
 
     function unescapeTagEscapes(text) {
         return text.replace(escapedTagRe, backslashes => '\\'.repeat(Math.floor(backslashes.length / 2)));
@@ -760,6 +829,7 @@ Enjoy!! :D
         const families = new Set([base.font]);
         const stack = [Object.assign({
             customTags: [],
+            customTagData: [],
             gradientOccurrenceIndex: -1,
             shadow: null,
             border: null,
@@ -770,7 +840,6 @@ Enjoy!! :D
             arrangement: null
         }, base)];
         const out = [];
-        tagRe.lastIndex = 0;
         let i = 0;
         let match;
         let gradientOccurrenceSeq = 0;
@@ -792,6 +861,7 @@ Enjoy!! :D
                     font: style.font,
                     blur: style.blur,
                     tags: style.customTags,
+                    tagData: style.customTagData,
                     gradient: style.gradient,
                     gradientSpanId: style.gradientSpanId,
                     gradientOccurrenceIndex: style.gradientOccurrenceIndex,
@@ -806,7 +876,7 @@ Enjoy!! :D
                 families.add(style.font);
             }
         };
-        while ((match = tagRe.exec(text)) !== null || i < text.length) {
+        while ((match = findNextTag(text, i)) !== null || i < text.length) {
             const tagStart = match ? match.index : text.length;
             if (i < tagStart) {
                 appendText(unescapeTagEscapes(text.slice(i, tagStart)));
@@ -835,6 +905,7 @@ Enjoy!! :D
                     font: prev.font,
                     blur: prev.blur,
                     customTags: prev.customTags,
+                    customTagData: prev.customTagData,
                     gradient: prev.gradient,
                     gradientSpanId: prev.gradientSpanId,
                     gradientOccurrenceIndex: prev.gradientOccurrenceIndex,
@@ -913,6 +984,7 @@ Enjoy!! :D
                     }
                 } else {
                     top.customTags = top.customTags.concat([tag]);
+                    top.customTagData = top.customTagData.concat([value === undefined ? '' : value]);
                 }
                 stack.push(top);
             }
@@ -1027,8 +1099,16 @@ Enjoy!! :D
 
     function stripMarkup(text) {
         if (text === stripMarkupCacheKey) return stripMarkupCacheValue;
-        tagReStrip.lastIndex = 0;
-        const result = unescapeTagEscapes(prepareImageMarkup(text).replace(tagReStrip, (tag, backslashes) => unescapeTagBackslashPairs(backslashes)));
+        const markup = prepareImageMarkup(text);
+        let result = '';
+        let lastIndex = 0;
+        let match;
+        while ((match = findNextTag(markup, lastIndex)) !== null) {
+            result += markup.slice(lastIndex, match.index);
+            result += unescapeTagBackslashPairs(match[1]);
+            lastIndex = match.index + match[0].length;
+        }
+        result = unescapeTagEscapes(result + markup.slice(lastIndex));
         stripMarkupCacheKey = text;
         stripMarkupCacheValue = result;
         return result;
@@ -1087,6 +1167,7 @@ Enjoy!! :D
     function defaultState() {
         return {
             rawText: '',
+            totalRawText: '',
             finalText: '',
             visible: false,
             baseStyle: defaultBaseStyle(),
@@ -1178,6 +1259,8 @@ Enjoy!! :D
             hasPaintedOnce: false,
             taggedIndicesCache: null,
             taggedIndicesCacheKey: null,
+            taggedEntriesCache: null,
+            taggedEntriesCacheKey: null,
             charLineIndicesCache: null,
             charLineIndicesCacheKey: null,
             wordSpansCache: null,
@@ -1212,6 +1295,13 @@ Enjoy!! :D
             state.maxHeight || 0,
             state.charStyleOverridesVersion
         ].join('\u0001');
+    }
+
+    function resolveSpriteTarget(sprite, util) {
+        const self = util.target;
+        if (sprite === '_myself_') return self;
+        if (self && !self.isStage && self.getName() === sprite) return self;
+        return runtime.getSpriteTargetByName(sprite);
     }
 
     function getState(target) {
@@ -1273,7 +1363,6 @@ Enjoy!! :D
 
     function splitTypingSteps(text) {
         const steps = [];
-        tagRe.lastIndex = 0;
         let lastIndex = 0;
         let match;
 
@@ -1295,7 +1384,7 @@ Enjoy!! :D
             addPlainCharacters(value.slice(last));
         };
 
-        while ((match = tagRe.exec(text)) !== null) {
+        while ((match = findNextTag(text, lastIndex)) !== null) {
             addCharacters(text.slice(lastIndex, match.index));
             const tag = match[3].toLowerCase();
             const value = match[4];
@@ -2069,6 +2158,74 @@ Enjoy!! :D
         return faces;
     }
 
+    const fontProbeStrings = ['Hxg', '\u03A9\u0416\u05E9\u0628\u0905\u0E01\u3042\u6F22\uD55C'];
+    const fontProbeBaselines = ['monospace', 'sans-serif', 'serif'];
+    const fontProbeBaselineWidths = new Map();
+    const textFontVerdicts = new Map();
+    const textFontPending = new Set();
+    let fontProbeContext = null;
+
+    function faceFamilyName(face) {
+        return face.family.replace(/^["']|["']$/g, '');
+    }
+
+    function quoteFontFamily(family) {
+        return '"' + family.replace(/["\\]/g, '\\$&') + '"';
+    }
+
+    function fontDrawsProbe(family, probe) {
+        if (!fontProbeContext) fontProbeContext = document.createElement('canvas').getContext('2d');
+        const context = fontProbeContext;
+        const quoted = quoteFontFamily(family);
+        return fontProbeBaselines.some(baseline => {
+            const key = baseline + '\u0001' + probe;
+            let baseWidth = fontProbeBaselineWidths.get(key);
+            if (baseWidth === undefined) {
+                context.font = '64px ' + baseline;
+                baseWidth = context.measureText(probe).width;
+                fontProbeBaselineWidths.set(key, baseWidth);
+            }
+            context.font = '64px ' + quoted + ', ' + baseline;
+            return context.measureText(probe).width !== baseWidth;
+        });
+    }
+
+    function probeTextFontFamily(family, probe) {
+        return document.fonts.load('64px ' + quoteFontFamily(family), probe)
+            .then(faces => faces.length > 0 && fontDrawsProbe(family, probe));
+    }
+
+    function classifyTextFontFamily(family) {
+        if (textFontPending.has(family)) return;
+        textFontPending.add(family);
+        probeTextFontFamily(family, fontProbeStrings[0])
+            .then(isText => isText || probeTextFontFamily(family, fontProbeStrings[1]))
+            .catch(() => true)
+            .then(isText => {
+                textFontVerdicts.set(family, isText);
+                textFontPending.delete(family);
+            });
+    }
+
+    function isTextFontFamily(family) {
+        const known = textFontVerdicts.get(family);
+        if (known !== undefined) return known;
+        if (fontDrawsProbe(family, fontProbeStrings[0])) {
+            textFontVerdicts.set(family, true);
+            return true;
+        }
+        classifyTextFontFamily(family);
+        return false;
+    }
+
+    function classifyDocumentFonts() {
+        if (!document.fonts) return;
+        for (const face of Array.from(document.fonts)) {
+            const family = faceFamilyName(face);
+            if (!fontIds.includes(family)) isTextFontFamily(family);
+        }
+    }
+
     function documentHasFontFace(fontId) {
         const wanted = normalizeFontFamilyName(fontId);
         try {
@@ -2798,10 +2955,8 @@ Enjoy!! :D
             if (target.isOriginal === false) continue;
             const name = target.isStage ? 'Stage' : target.getName();
             if (name !== targetName) continue;
-            const costumes = target.getCostumes();
-            for (const costume of costumes) {
-                if (costume.name === costumeName) return costume;
-            }
+            const index = target.getCostumeIndexByName(costumeName);
+            if (index !== -1) return target.getCostumes()[index];
         }
         return null;
     }
@@ -5266,6 +5421,7 @@ Enjoy!! :D
 
     function startupWarmup() {
         preloadBuiltInFonts();
+        runWhenIdle(classifyDocumentFonts, 2000);
         runWhenIdle(() => {
             getGLCompositor();
         }, 2000);
@@ -5868,6 +6024,58 @@ Enjoy!! :D
         stateOutputCanvases.delete(state);
         output.canvas.width = 0;
         output.canvas.height = 0;
+    }
+
+    function textImageDataURI(state) {
+        const output = stateOutputCanvases.get(state);
+        if (!output || !output.serial || !output.canvas.width || !output.canvas.height) return '';
+        if (output.uri) return output.uri;
+        if (output.uriJob) return output.uriJob.promise;
+
+        const canvas = output.canvas;
+        const serial = output.serial;
+        const job = { promise: null };
+        job.promise = new Promise(resolve => {
+            const finish = uri => {
+                if (output.uriJob === job) output.uriJob = null;
+                if (uri && output.serial === serial) output.uri = uri;
+                resolve(uri);
+            };
+            const fallback = () => {
+                try {
+                    finish(canvas.toDataURL('image/png'));
+                } catch (e) {
+                    finish('');
+                }
+            };
+            try {
+                canvas.toBlob(blob => {
+                    if (!blob) {
+                        fallback();
+                        return;
+                    }
+                    const reader = new FileReader();
+                    reader.onload = () => finish(typeof reader.result === 'string' ? reader.result : '');
+                    reader.onerror = fallback;
+                    reader.readAsDataURL(blob);
+                }, 'image/png');
+            } catch (e) {
+                fallback();
+            }
+        });
+        output.uriJob = job;
+        return job.promise;
+    }
+
+    function whenTextPainted(target, state) {
+        const deadline = performance.now() + 2000;
+        const step = () => {
+            if (!state.visible || performance.now() > deadline) return Promise.resolve();
+            if (pendingRenderTargets.has(target)) return flushRenderIfDirty(target).then(step);
+            if (!state.paintDirty) return Promise.resolve();
+            return new Promise(resolve => setTimeout(resolve, 8)).then(step);
+        };
+        return step();
     }
 
     function createGLCompositor() {
@@ -7215,6 +7423,9 @@ Enjoy!! :D
         output.ctx.setTransform(1, 0, 0, 1, 0, 0);
         output.ctx.clearRect(0, 0, outW, outH);
         output.ctx.drawImage(comp.canvas, srcX, srcY, outW, outH, 0, 0, outW, outH);
+        output.serial = (output.serial || 0) + 1;
+        output.uri = '';
+        output.uriJob = null;
         lastCompositeCrop.x = regionX + srcX / renderScale;
         lastCompositeCrop.y = regionY + srcY / renderScale;
         lastCompositeCrop.scale = renderScale;
@@ -7369,7 +7580,7 @@ Enjoy!! :D
         state.charMasks = {};
         state.charMasksVersion++;
         state.charMaskGeometryVersion++;
-        const costume = target.getCostumes()[target.currentCostume];
+        const costume = target.getCurrentCostume();
         if (costume && runtime.renderer) {
             runtime.renderer.updateDrawableSkinId(target.drawableID, costume.skinId);
             if (state.skinId !== null) {
@@ -7423,6 +7634,30 @@ Enjoy!! :D
         }
         cache.set(tag, indices);
         return indices;
+    }
+
+    function taggedCharacterEntries(target, tag) {
+        const state = getState(target);
+        const shapeKey = getShapeKey(state);
+        let cache = state.taggedEntriesCache;
+        if (!cache || state.taggedEntriesCacheKey !== shapeKey) {
+            cache = new Map();
+            state.taggedEntriesCache = cache;
+            state.taggedEntriesCacheKey = shapeKey;
+        }
+        let entries = cache.get(tag);
+        if (entries) return entries;
+
+        const chars = parseRichText(state.rawText, state.baseStyle);
+        entries = [];
+        for (let index = 0; index < chars.length; index++) {
+            const position = chars[index].tags.lastIndexOf(tag);
+            if (position === -1) continue;
+            const data = (chars[index].tagData || [])[position];
+            entries.push({ index, data: data === undefined ? '' : data });
+        }
+        cache.set(tag, entries);
+        return entries;
     }
 
     function charLineIndices(target) {
@@ -7545,6 +7780,20 @@ Enjoy!! :D
             }
         }
 
+        *_repeatCompiledTagData(tagInput, func, thread, target, stage) {
+            const tag = Scratch.Cast.toString(tagInput).toLowerCase();
+            const entries = taggedCharacterEntries(target, tag);
+            const rootFrame = thread.stackFrames[0];
+            rootFrame.irisTagCharacterNumber = 0;
+            rootFrame.irisTagData = '';
+
+            for (const entry of entries) {
+                rootFrame.irisTagCharacterNumber = entry.index + 1;
+                rootFrame.irisTagData = entry.data;
+                yield* func(thread, target, runtime, stage);
+            }
+        }
+
         *_repeatCompiledCharInLine(func, thread, target, stage) {
             const entries = charLineIndices(target);
             const rootFrame = thread.stackFrames[0];
@@ -7574,12 +7823,20 @@ Enjoy!! :D
         }
 
         getCompileInfo() {
-            return {
+            const info = {
                 ir: {
                     repeatForTag: (generator, block) => ({
                         kind: 'stack',
                         tag: generator.descendInputOfBlock(block, 'TAG'),
                         substack: generator.descendSubstack(block, 'SUBSTACK')
+                    }),
+                    repeatForTagData: (generator, block) => ({
+                        kind: 'stack',
+                        tag: generator.descendInputOfBlock(block, 'TAG'),
+                        substack: generator.descendSubstack(block, 'SUBSTACK')
+                    }),
+                    currentTagData: () => ({
+                        kind: 'input'
                     }),
                     repeatForCharInLine: (generator, block) => ({
                         kind: 'stack',
@@ -7616,6 +7873,20 @@ Enjoy!! :D
                         const funcExpr = compiler.source;
                         compiler.source = temp;
                         compiler.source += `yield* runtime.ext_irisText._repeatCompiledTag(${compiler.descendInput(node.tag).asString()}, ${funcExpr}, thread, target, stage);\n`;
+                    },
+                    repeatForTagData: (node, compiler, imports) => {
+                        const temp = compiler.source;
+                        compiler.source = '(function*(thread, target, runtime, stage) {\n';
+                        if (node.substack) {
+                            compiler.descendStack(node.substack, new imports.Frame(false));
+                        }
+                        compiler.source += '})';
+                        const funcExpr = compiler.source;
+                        compiler.source = temp;
+                        compiler.source += `yield* runtime.ext_irisText._repeatCompiledTagData(${compiler.descendInput(node.tag).asString()}, ${funcExpr}, thread, target, stage);\n`;
+                    },
+                    currentTagData: (node, compiler, imports) => {
+                        return new imports.TypedInput('(thread && thread.stackFrames[0] && thread.stackFrames[0].irisTagData !== undefined ? thread.stackFrames[0].irisTagData : "")', imports.TYPE_STRING);
                     },
                     repeatForCharInLine: (node, compiler, imports) => {
                         const temp = compiler.source;
@@ -7656,6 +7927,12 @@ Enjoy!! :D
                     }
                 }
             };
+            for (const section of [info.ir, info.js]) {
+                for (const opcode of Object.keys(section)) {
+                    section[opcode + '_nitrobolt'] = section[opcode];
+                }
+            }
+            return info;
         }
 
         _onTargetRemoved(target) {
@@ -7681,6 +7958,7 @@ Enjoy!! :D
         }
 
         getInfo() {
+            const nitroBolt = !!Scratch.extensions.isNitroBolt;
             return {
                 id: 'g1nxIrisText',
                 name: 'Iris Text',
@@ -7701,6 +7979,17 @@ Enjoy!! :D
                             TEXT: {
                                 type: Scratch.ArgumentType.STRING,
                                 defaultValue: defaultText
+                            }
+                        }
+                    },
+                    {
+                        opcode: 'appendText',
+                        blockType: Scratch.BlockType.COMMAND,
+                        text: 'append text [TEXT]',
+                        arguments: {
+                            TEXT: {
+                                type: Scratch.ArgumentType.STRING,
+                                defaultValue: " - This is extra text!"
                             }
                         }
                     },
@@ -7846,6 +8135,18 @@ Enjoy!! :D
                         }
                     },
                     {
+                        opcode: 'getTextImageURI',
+                        blockType: Scratch.BlockType.REPORTER,
+                        text: 'text image data URI of [SPRITE]',
+                        arguments: {
+                            SPRITE: {
+                                type: Scratch.ArgumentType.STRING,
+                                menu: 'SPRITE',
+                                defaultValue: '_myself_'
+                            }
+                        }
+                    },
+                    {
                         opcode: 'setOffscreenCulling',
                         blockType: Scratch.BlockType.COMMAND,
                         text: 'offscreen culling (experimental) [ENABLED]',
@@ -7903,7 +8204,18 @@ Enjoy!! :D
                         arguments: {
                             TEXT: {
                                 type: Scratch.ArgumentType.STRING,
-                                defaultValue: defaultText
+                                defaultValue: "This is another line!"
+                            }
+                        }
+                    },
+                    {
+                        opcode: 'typeAppendText',
+                        blockType: Scratch.BlockType.COMMAND,
+                        text: 'type and append [TEXT]',
+                        arguments: {
+                            TEXT: {
+                                type: Scratch.ArgumentType.STRING,
+                                defaultValue: " - This is extra text!"
                             }
                         }
                     },
@@ -8326,7 +8638,7 @@ Enjoy!! :D
                         text: 'set image [NAME] to costume [COSTUME]',
                         arguments: {
                             NAME: { type: Scratch.ArgumentType.STRING, defaultValue: 'logo' },
-                            COSTUME: { type: Scratch.ArgumentType.STRING, menu: 'IMAGE_COSTUME', defaultValue: '' }
+                            COSTUME: { type: Scratch.ArgumentType.STRING, menu: 'IMAGE_COSTUME' }
                         }
                     },
                     {
@@ -8393,6 +8705,7 @@ Enjoy!! :D
                         blockType: Scratch.BlockType.LOOP,
                         text: 'repeat for blocks in tag [TAG] [CHAR]',
                         branchCount: 1,
+                        hideFromPalette: nitroBolt,
                         arguments: {
                             TAG: {
                                 type: Scratch.ArgumentType.STRING,
@@ -8405,14 +8718,87 @@ Enjoy!! :D
                         }
                     },
                     {
+                        opcode: 'repeatForTag_nitrobolt',
+                        blockType: Scratch.BlockType.LOOP,
+                        text: 'repeat for blocks in tag [TAG] [CHAR]',
+                        branchCount: 1,
+                        hideFromPalette: !nitroBolt,
+                        arguments: {
+                            TAG: {
+                                type: Scratch.ArgumentType.STRING,
+                                defaultValue: 'shake'
+                            },
+                            CHAR: {
+                                type: Scratch.ArgumentType.STRING,
+                                shadow: 'currentCharIndex_nitrobolt'
+                            }
+                        }
+                    },
+                    {
+                        opcode: 'repeatForTagData',
+                        blockType: Scratch.BlockType.LOOP,
+                        text: 'repeat for blocks in tag [TAG] [CHAR] [DATA]',
+                        branchCount: 1,
+                        hideFromPalette: nitroBolt,
+                        arguments: {
+                            TAG: {
+                                type: Scratch.ArgumentType.STRING,
+                                defaultValue: 'shake'
+                            },
+                            CHAR: {
+                                type: Scratch.ArgumentType.STRING,
+                                fillIn: 'currentCharIndex'
+                            },
+                            DATA: {
+                                type: Scratch.ArgumentType.STRING,
+                                fillIn: 'currentTagData'
+                            }
+                        }
+                    },
+                    {
+                        opcode: 'repeatForTagData_nitrobolt',
+                        blockType: Scratch.BlockType.LOOP,
+                        text: 'repeat for blocks in tag [TAG] [CHAR] [DATA]',
+                        branchCount: 1,
+                        hideFromPalette: !nitroBolt,
+                        arguments: {
+                            TAG: {
+                                type: Scratch.ArgumentType.STRING,
+                                defaultValue: 'shake'
+                            },
+                            CHAR: {
+                                type: Scratch.ArgumentType.STRING,
+                                shadow: 'currentCharIndex_nitrobolt'
+                            },
+                            DATA: {
+                                type: Scratch.ArgumentType.STRING,
+                                shadow: 'currentTagData_nitrobolt'
+                            }
+                        }
+                    },
+                    {
                         opcode: 'repeatForEachChar',
                         blockType: Scratch.BlockType.LOOP,
                         text: 'repeat for each character [CHAR]',
                         branchCount: 1,
+                        hideFromPalette: nitroBolt,
                         arguments: {
                             CHAR: {
                                 type: Scratch.ArgumentType.STRING,
                                 fillIn: 'currentCharIndex'
+                            }
+                        }
+                    },
+                    {
+                        opcode: 'repeatForEachChar_nitrobolt',
+                        blockType: Scratch.BlockType.LOOP,
+                        text: 'repeat for each character [CHAR]',
+                        branchCount: 1,
+                        hideFromPalette: !nitroBolt,
+                        arguments: {
+                            CHAR: {
+                                type: Scratch.ArgumentType.STRING,
+                                shadow: 'currentCharIndex_nitrobolt'
                             }
                         }
                     },
@@ -8423,12 +8809,34 @@ Enjoy!! :D
                         canDragDuplicate: true,
                         hideFromPalette: true
                     },
+                    {
+                        opcode: 'currentCharIndex_nitrobolt',
+                        blockType: Scratch.BlockType.REPORTER,
+                        text: 'character #',
+                        duplicateOnDrag: true,
+                        hideFromPalette: true
+                    },
+                    {
+                        opcode: 'currentTagData',
+                        blockType: Scratch.BlockType.REPORTER,
+                        text: 'tag data',
+                        canDragDuplicate: true,
+                        hideFromPalette: true
+                    },
+                    {
+                        opcode: 'currentTagData_nitrobolt',
+                        blockType: Scratch.BlockType.REPORTER,
+                        text: 'tag data',
+                        duplicateOnDrag: true,
+                        hideFromPalette: true
+                    },
                     '---',
                     {
                         opcode: 'repeatForCharInLine',
                         blockType: Scratch.BlockType.LOOP,
                         text: 'repeat for each character in line [CHAR] [LINE]',
                         branchCount: 1,
+                        hideFromPalette: nitroBolt,
                         arguments: {
                             CHAR: {
                                 type: Scratch.ArgumentType.STRING,
@@ -8441,10 +8849,34 @@ Enjoy!! :D
                         }
                     },
                     {
+                        opcode: 'repeatForCharInLine_nitrobolt',
+                        blockType: Scratch.BlockType.LOOP,
+                        text: 'repeat for each character in line [CHAR] [LINE]',
+                        branchCount: 1,
+                        hideFromPalette: !nitroBolt,
+                        arguments: {
+                            CHAR: {
+                                type: Scratch.ArgumentType.STRING,
+                                shadow: 'currentCharIndex_nitrobolt'
+                            },
+                            LINE: {
+                                type: Scratch.ArgumentType.STRING,
+                                shadow: 'currentLineIndex_nitrobolt'
+                            }
+                        }
+                    },
+                    {
                         opcode: 'currentLineIndex',
                         blockType: Scratch.BlockType.REPORTER,
                         text: 'line #',
                         canDragDuplicate: true,
+                        hideFromPalette: true
+                    },
+                    {
+                        opcode: 'currentLineIndex_nitrobolt',
+                        blockType: Scratch.BlockType.REPORTER,
+                        text: 'line #',
+                        duplicateOnDrag: true,
                         hideFromPalette: true
                     },
                     '---',
@@ -8453,6 +8885,7 @@ Enjoy!! :D
                         blockType: Scratch.BlockType.LOOP,
                         text: 'repeat for each word in text [WORD] [CHAR]',
                         branchCount: 1,
+                        hideFromPalette: nitroBolt,
                         arguments: {
                             WORD: {
                                 type: Scratch.ArgumentType.STRING,
@@ -8465,6 +8898,23 @@ Enjoy!! :D
                         }
                     },
                     {
+                        opcode: 'repeatForEachWord_nitrobolt',
+                        blockType: Scratch.BlockType.LOOP,
+                        text: 'repeat for each word in text [WORD] [CHAR]',
+                        branchCount: 1,
+                        hideFromPalette: !nitroBolt,
+                        arguments: {
+                            WORD: {
+                                type: Scratch.ArgumentType.STRING,
+                                shadow: 'currentWordIndex_nitrobolt'
+                            },
+                            CHAR: {
+                                type: Scratch.ArgumentType.STRING,
+                                shadow: 'currentCharIndex_nitrobolt'
+                            }
+                        }
+                    },
+                    {
                         opcode: 'currentWordIndex',
                         blockType: Scratch.BlockType.REPORTER,
                         text: 'word #',
@@ -8472,10 +8922,24 @@ Enjoy!! :D
                         hideFromPalette: true
                     },
                     {
+                        opcode: 'currentWordIndex_nitrobolt',
+                        blockType: Scratch.BlockType.REPORTER,
+                        text: 'word #',
+                        duplicateOnDrag: true,
+                        hideFromPalette: true
+                    },
+                    {
                         opcode: 'currentWordValue',
                         blockType: Scratch.BlockType.REPORTER,
                         text: 'current word',
                         canDragDuplicate: true,
+                        hideFromPalette: true
+                    },
+                    {
+                        opcode: 'currentWordValue_nitrobolt',
+                        blockType: Scratch.BlockType.REPORTER,
+                        text: 'current word',
+                        duplicateOnDrag: true,
                         hideFromPalette: true
                     },
                     {
@@ -9196,6 +9660,11 @@ Enjoy!! :D
                         text: 'total final text (no markup)'
                     },
                     {
+                        opcode: 'getTotalText',
+                        blockType: Scratch.BlockType.REPORTER,
+                        text: 'total text (including markup)'
+                    },
+                    {
                         opcode: 'getExactTextWidth',
                         blockType: Scratch.BlockType.REPORTER,
                         text: 'text width',
@@ -9491,6 +9960,25 @@ Enjoy!! :D
                         }
                     },
                     {
+                        opcode: 'tagDataMarkup',
+                        blockType: Scratch.BlockType.REPORTER,
+                        text: 'tag [TEXT] as [TAG] with data [DATA]',
+                        arguments: {
+                            TEXT: {
+                                type: Scratch.ArgumentType.STRING,
+                                defaultValue: 'wobble'
+                            },
+                            TAG: {
+                                type: Scratch.ArgumentType.STRING,
+                                defaultValue: 'shake'
+                            },
+                            DATA: {
+                                type: Scratch.ArgumentType.STRING,
+                                defaultValue: 'hello'
+                            }
+                        }
+                    },
+                    {
                         opcode: 'waitMarkup',
                         blockType: Scratch.BlockType.REPORTER,
                         text: 'wait [SECONDS] seconds',
@@ -9536,7 +10024,7 @@ Enjoy!! :D
                     FONT: {
                         items: 'getFontMenuItems',
                         isTypeable: true,
-                        acceptText: true // for my 3 nitrobolt users :P
+                        acceptText: true
                     },
                     ICON_SIZE: {
                         items: ['default'],
@@ -9609,6 +10097,7 @@ Enjoy!! :D
 
             if (frame.irisStages === undefined) {
                 const text = Scratch.Cast.toString(args.TEXT);
+                state.totalRawText = text;
                 state.finalText = stripMarkup(text);
                 state.visible = true;
                 if (state.resetCharTransformsOnText) resetCharacterTransformsState(state);
@@ -9645,26 +10134,28 @@ Enjoy!! :D
             util.yieldTick();
         }
 
-        addLine(args, util) {
+        _appendText(args, util, appendLine) {
             const state = getState(util.target);
             const frame = util.stackFrame;
 
             if (frame.irisStages === undefined) {
                 const text = Scratch.Cast.toString(args.TEXT);
                 const existingText = state.visible ? state.rawText : '';
-                const linePrefix = existingText ? '\n' : '';
+                const linePrefix = appendLine && existingText ? '\n' : '';
+                const prefix = existingText + linePrefix;
                 if (state.resetCharTransformsOnText) resetCharacterTransformsState(state);
                 state.revealToken++;
                 state.typingControl = null;
                 state.isTyping = false;
                 clearTypingBox(state);
-                state.finalText = stripMarkup(existingText + linePrefix + text);
+                state.totalRawText = prefix + text;
+                state.finalText = stripMarkup(state.totalRawText);
                 state.visible = true;
                 frame.irisStages = splitWaitStages(text);
                 frame.irisStageIndex = 0;
                 frame.irisToken = state.revealToken;
                 frame.irisWaitUntil = null;
-                frame.irisExistingText = existingText + linePrefix;
+                frame.irisExistingText = prefix;
             }
 
             if (state.revealToken !== frame.irisToken) return;
@@ -9695,22 +10186,33 @@ Enjoy!! :D
             util.yieldTick();
         }
 
-        _typeText(args, util, appendLine) {
+        addLine(args, util) {
+            this._appendText(args, util, true);
+        }
+
+        appendText(args, util) {
+            this._appendText(args, util, false);
+        }
+
+        _typeText(args, util, appendLine, appendExisting) {
             const state = getState(util.target);
             const frame = util.stackFrame;
 
             if (frame.irisTypingSteps === undefined) {
                 const text = Scratch.Cast.toString(args.TEXT);
-                const existingText = appendLine && state.visible ? state.rawText : '';
+                const existingText = appendExisting && state.visible ? state.rawText : '';
                 const linePrefix = appendLine && existingText ? '\n' : '';
                 state.rawText = existingText + linePrefix;
-                state.typingFullRaw = state.rawText + text;
-                state.finalText = stripMarkup(state.typingFullRaw);
+                const fullRawText = state.rawText + text;
+                state.typingFullRaw = appendExisting ? null : fullRawText;
+                state.totalRawText = fullRawText;
+                state.finalText = stripMarkup(fullRawText);
                 state.visible = true;
                 if (state.resetCharTransformsOnText) resetCharacterTransformsState(state);
                 state.revealToken++;
                 state.typingControl = null;
-                state.typingBoxKey = null;
+                if (appendExisting) clearTypingBox(state);
+                else state.typingBoxKey = null;
                 frame.irisTypingSteps = splitTypingSteps(text);
                 frame.irisTypingStepIndex = 0;
                 frame.irisTypingCharIndex = stripMarkup(existingText + linePrefix).length;
@@ -9724,6 +10226,7 @@ Enjoy!! :D
 
             if (state.typingControl === 'stop') {
                 state.typingControl = null;
+                state.totalRawText = state.rawText;
                 state.finalText = stripMarkup(state.rawText);
                 clearTypingBox(state);
                 schedulePaint(util.target, state);
@@ -9791,11 +10294,15 @@ Enjoy!! :D
         }
 
         typeText(args, util) {
-            this._typeText(args, util, false);
+            this._typeText(args, util, false, false);
         }
 
         typeNewLine(args, util) {
-            this._typeText(args, util, true);
+            this._typeText(args, util, true, true);
+        }
+
+        typeAppendText(args, util) {
+            this._typeText(args, util, false, true);
         }
 
         skipTyping(args, util) {
@@ -9879,10 +10386,22 @@ Enjoy!! :D
         getTextResolution(args, util) {
             const targetName = Scratch.Cast.toString(args.TARGET);
             if (targetName === '_global_') return globalTextResolution;
-            const target = targetName === '_myself_' ? util.target : runtime.getSpriteTargetByName(targetName);
+            const target = resolveSpriteTarget(targetName, util);
             if (!target) return '';
             const state = getState(target);
             return state.renderResolution === 'global' ? globalTextResolution : state.renderResolution;
+        }
+
+        getTextImageURI(args, util) {
+            const sprite = Scratch.Cast.toString(args.SPRITE);
+            const target = resolveSpriteTarget(sprite, util);
+            if (!target) return '';
+            const state = target.getCustomState(stateKey);
+            if (!state || !state.visible) return '';
+            if (state.paintDirty || pendingRenderTargets.has(target)) {
+                return whenTextPainted(target, state).then(() => textImageDataURI(state));
+            }
+            return textImageDataURI(state);
         }
 
         getMaskCostumeMenuItems() {
@@ -9891,9 +10410,9 @@ Enjoy!! :D
             for (const target of runtime.targets) {
                 if (target.isOriginal === false) continue;
                 const targetName = target.isStage ? 'Stage' : target.getName();
-                const costumes = target.getCostumes ? target.getCostumes() : [];
-                for (const costume of costumes) {
-                    const value = targetName + ': ' + costume.name;
+                const names = target.getCostumes().map(costume => costume.name);
+                for (const costumeName of names) {
+                    const value = targetName + ': ' + costumeName;
                     if (seen.has(value)) continue;
                     seen.add(value);
                     items.push({
@@ -10038,9 +10557,7 @@ Enjoy!! :D
             }
             if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return;
             const sprite = Scratch.Cast.toString(args.SPRITE);
-            const target = sprite === '_myself_' ?
-                util.target :
-                runtime.getSpriteTargetByName(sprite);
+            const target = resolveSpriteTarget(sprite, util);
             if (!target || !applyTextSettings(getState(target), settings)) return;
             schedulePaint(target, getState(target));
         }
@@ -10074,7 +10591,7 @@ Enjoy!! :D
 
         setTextResolutionForSprite(args, util) {
             const sprite = Scratch.Cast.toString(args.SPRITE);
-            const target = sprite === '_myself_' ? util.target : runtime.getSpriteTargetByName(sprite);
+            const target = resolveSpriteTarget(sprite, util);
             if (!target) return;
             const resolution = Scratch.Cast.toString(args.RESOLUTION).toLowerCase();
             if (!['global', ...renderResolutionModes].includes(resolution)) return;
@@ -10094,9 +10611,7 @@ Enjoy!! :D
 
         setSmoothingForThisSprite(args, util) {
             const sprite = Scratch.Cast.toString(args.SPRITE);
-            const target = sprite === '_myself_' ?
-                util.target :
-                runtime.getSpriteTargetByName(sprite);
+            const target = resolveSpriteTarget(sprite, util);
             if (!target) return;
             const state = getState(target);
             const smoothing = Scratch.Cast.toString(args.ENABLED).toLowerCase() === 'on';
@@ -10356,6 +10871,35 @@ Enjoy!! :D
             util.startBranch(1, true);
         }
 
+        repeatForTagData(args, util) {
+            const frame = util.stackFrame;
+            const rootFrame = util.thread.stackFrames[0];
+            let loop = frame.irisTagDataLoop;
+
+            if (!loop) {
+                const tag = Scratch.Cast.toString(args.TAG).toLowerCase();
+                loop = {
+                    entries: taggedCharacterEntries(util.target, tag),
+                    position: 0
+                };
+                frame.irisTagDataLoop = loop;
+                rootFrame.irisTagCharacterNumber = 0;
+                rootFrame.irisTagData = '';
+            }
+
+            if (loop.position >= loop.entries.length) return;
+            const entry = loop.entries[loop.position];
+            rootFrame.irisTagCharacterNumber = entry.index + 1;
+            rootFrame.irisTagData = entry.data;
+            loop.position++;
+            util.startBranch(1, true);
+        }
+
+        currentTagData(args, util) {
+            const rootFrame = util.thread && util.thread.stackFrames[0];
+            return (rootFrame && rootFrame.irisTagData !== undefined) ? rootFrame.irisTagData : '';
+        }
+
         repeatForEachChar(args, util) {
             const frame = util.stackFrame;
             const rootFrame = util.thread.stackFrames[0];
@@ -10452,6 +10996,46 @@ Enjoy!! :D
             }
             const cur = (util.thread && util.thread._irisChar) || util.target._irisTypingChar;
             return cur ? cur.index + 1 : 0;
+        }
+
+        repeatForTag_nitrobolt(args, util) {
+            return this.repeatForTag(args, util);
+        }
+
+        repeatForTagData_nitrobolt(args, util) {
+            return this.repeatForTagData(args, util);
+        }
+
+        repeatForEachChar_nitrobolt(args, util) {
+            return this.repeatForEachChar(args, util);
+        }
+
+        repeatForCharInLine_nitrobolt(args, util) {
+            return this.repeatForCharInLine(args, util);
+        }
+
+        repeatForEachWord_nitrobolt(args, util) {
+            return this.repeatForEachWord(args, util);
+        }
+
+        currentCharIndex_nitrobolt(args, util) {
+            return this.currentCharIndex(args, util);
+        }
+
+        currentTagData_nitrobolt(args, util) {
+            return this.currentTagData(args, util);
+        }
+
+        currentLineIndex_nitrobolt(args, util) {
+            return this.currentLineIndex(args, util);
+        }
+
+        currentWordIndex_nitrobolt(args, util) {
+            return this.currentWordIndex(args, util);
+        }
+
+        currentWordValue_nitrobolt(args, util) {
+            return this.currentWordValue(args, util);
         }
 
         setResetCharTransformsOnText(args, util) {
@@ -11148,6 +11732,11 @@ Enjoy!! :D
             return state.finalText;
         }
 
+        getTotalText(args, util) {
+            const state = getState(util.target);
+            return state.totalRawText;
+        }
+
         getExactTextWidth(args, util) {
             const target = util && util.target ? util.target : runtime.getEditingTarget && runtime.getEditingTarget();
             if (!target) return 0;
@@ -11292,6 +11881,15 @@ Enjoy!! :D
             const tag = Scratch.Cast.toString(args.TAG).toLowerCase().replace(/[^a-z0-9_-]/g, '');
             if (!tag) return text;
             return `[${tag}]${text}[/${tag}]`;
+        }
+
+        tagDataMarkup(args) {
+            const text = Scratch.Cast.toString(args.TEXT);
+            const tag = Scratch.Cast.toString(args.TAG).toLowerCase().replace(/[^a-z0-9_-]/g, '');
+            if (!tag) return text;
+            const data = Scratch.Cast.toString(args.DATA);
+            if (!data) return `[${tag}]${text}[/${tag}]`;
+            return `[${tag}=${data}]${text}[/${tag}]`;
         }
 
         waitMarkup(args) {

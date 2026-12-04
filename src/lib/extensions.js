@@ -651,6 +651,7 @@ export default [
         creatorAlias: "Axolay",
         creator: "greedyallay",
         isGitHub: true,
+        tags: ["new", "graphics"]
     },
     {
         name: "WebAssembly",

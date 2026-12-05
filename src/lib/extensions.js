@@ -644,6 +644,16 @@ export default [
         isGitHub: true,
     },
     {
+        name: "Tiles",
+        description: "Create your dream gallery using HTML",
+        code: "Axolay/tiles.js",
+        banner: "Axolay/tiles.png",
+        creatorAlias: "Axolay",
+        creator: "greedyallay",
+        isGitHub: true,
+        tags: ["new", "graphics"]
+    },
+    {
         name: "WebAssembly",
         description: "A way to interface with Javascript's WebAssembly API from PenguinMod! Javascript V2 extension heavily recommended.",
         code: "AndrewGaming587/agWASM.js",

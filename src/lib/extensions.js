@@ -85,7 +85,6 @@ export default [
         creator: "cicerorph",
         creatorAlias: "MubiLop",
         isGitHub: true,
-        tags: ["new"],        
     },
     {
         name: "Beat Sync",

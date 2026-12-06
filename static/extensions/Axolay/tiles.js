@@ -65,7 +65,7 @@
       justify-content: flex-start;
     }
 
-    ::-webkit-scrollbar {
+    .axoTile::-webkit-scrollbar {
       display: none;
     }
     .options {

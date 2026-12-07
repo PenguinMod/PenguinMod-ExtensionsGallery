@@ -9,6 +9,8 @@
     whatsnew: `-fixed filter effects overriding old ones\n-added hovering and holding down detection`,
   }
 
+  const allowedElements = ['.tile', '.title','.thumb', '.titleDivider', '.searchPane', '#window']
+
   const style = document.createElement('style')
   style.textContent = `
     .axoTile {
@@ -65,7 +67,7 @@
       justify-content: flex-start;
     }
 
-    .axoTile::-webkit-scrollbar {
+    #axoWindow::-webkit-scrollbar {
       display: none;
     }
     .options {
@@ -539,7 +541,7 @@
           menus: {
             elements: {
               acceptReporters: true,
-              items: ['.tile', '.title','.thumb', '.titleDivider', '.searchPane', '#window']
+              items: allowedElements
             },
             css: {
               acceptReporters: true,
@@ -709,6 +711,13 @@
       }
 
       setStyle({ELEMENT, VALUE, CSS}) {
+        if(!allowedElements.includes(ELEMENT)) throw new Error("That is not a valid element");
+
+        //idk what im doing here
+
+        ELEMENT = ELEMENT[0] + "axo" + ELEMENT[1].toUpperCase() + ELEMENT.slice(2) 
+        console.log(ELEMENT)
+        
         document.querySelectorAll(ELEMENT).forEach(el => {
             el.style[CSS] = VALUE
         })

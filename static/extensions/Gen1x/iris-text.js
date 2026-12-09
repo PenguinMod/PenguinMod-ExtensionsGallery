@@ -13,7 +13,6 @@ ElectricFuzzball was here.
 Enjoy!! :D
 */
 
-
 (function (Scratch) {
   "use strict";
 
@@ -23,12 +22,13 @@ Enjoy!! :D
 
   const vm = Scratch.vm;
   const runtime = vm.runtime;
+  const renderer = runtime.renderer;
 
   let rendererMaxTextureSize = 0;
   let rendererMaxTextureGl = null;
 
   function refreshRendererMaxTextureSize() {
-    const gl = runtime.renderer.gl;
+    const gl = renderer.gl;
     if (!gl || gl === rendererMaxTextureGl || gl.isContextLost())
       return rendererMaxTextureSize;
     rendererMaxTextureGl = gl;
@@ -332,6 +332,27 @@ Enjoy!! :D
     archivoBlackId,
   ];
 
+  const languageFonts = [
+    {
+      id: "Chinese",
+      text: "\u4E2D\u6587",
+      lang: "zh-Hans",
+      probes: ["\u4EEC", "\u56FD"],
+    },
+    {
+      id: "Japanese",
+      text: "\u65E5\u672C\u8A9E",
+      lang: "ja",
+      probes: ["\u3042", "\u30A2"],
+    },
+    {
+      id: "Korean",
+      text: "\uD55C\uAD6D\uC5B4",
+      lang: "ko",
+      probes: ["\uD55C", "\uAD6D"],
+    },
+  ];
+
   function availableBuiltInFontIds() {
     return fontIds.filter((id) => documentHasFontFace(id));
   }
@@ -360,6 +381,67 @@ Enjoy!! :D
   function cssFontFamily(fontId) {
     const fallback = fontFallbacks[fontId] || "sans-serif";
     return `"${fontId}", ${emojiFontStack}, ${fallback}`;
+  }
+
+  const canvasLanguageSupported =
+    typeof CanvasRenderingContext2D !== "undefined" &&
+    "lang" in CanvasRenderingContext2D.prototype;
+
+  function languageFontById(fontId) {
+    for (const font of languageFonts) {
+      if (font.id === fontId) return font;
+    }
+    return null;
+  }
+
+  function languageForFontCss(css) {
+    const match = /^"([^"]*)"/.exec(css);
+    const font = match ? languageFontById(match[1]) : null;
+    return font ? font.lang : "inherit";
+  }
+
+  function applyCanvasLanguage(ctx, css) {
+    if (!canvasLanguageSupported) return;
+    const lang = languageForFontCss(css);
+    if (ctx.lang !== lang) ctx.lang = lang;
+  }
+
+  const languageFontAvailability = new Map();
+
+  function languageFontAvailable(font) {
+    const cached = languageFontAvailability.get(font.id);
+    if (cached !== undefined) return cached;
+    let available = false;
+    try {
+      const size = 48;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      const css = cssFontFamily(font.id);
+      const draw = (char) => {
+        ctx.clearRect(0, 0, size, size);
+        ctx.font = `32px ${css}`;
+        ctx.textBaseline = "alphabetic";
+        ctx.fillStyle = "#000000";
+        applyCanvasLanguage(ctx, css);
+        ctx.fillText(char, 4, 36);
+        return ctx.getImageData(0, 0, size, size).data;
+      };
+      const first = draw(font.probes[0]);
+      const second = draw(font.probes[1]);
+      let inked = false;
+      let differs = false;
+      for (let i = 3; i < first.length; i += 4) {
+        if (first[i] !== 0 || second[i] !== 0) inked = true;
+        if (first[i] !== second[i]) differs = true;
+      }
+      available = inked && differs;
+    } catch (e) {
+      available = false;
+    }
+    languageFontAvailability.set(font.id, available);
+    return available;
   }
 
   const emojiCharRe =
@@ -438,11 +520,19 @@ Enjoy!! :D
       },
     ].filter((font) => documentHasFontFace(font.value));
 
+    const languageItems = languageFonts
+      .filter((font) => languageFontAvailable(font))
+      .map((font) => ({
+        text: font.text,
+        value: font.id,
+      }));
+
     const customFonts = [];
     Array.from(document.fonts).forEach((face) => {
       const family = faceFamilyName(face);
       if (
         !fontIds.includes(family) &&
+        !languageFontById(family) &&
         !customFonts.some((f) => f.value === family) &&
         isTextFontFamily(family)
       ) {
@@ -455,6 +545,7 @@ Enjoy!! :D
 
     return [
       ...builtIns,
+      ...languageItems,
       ...customFonts,
       {
         text: "random font",
@@ -481,7 +572,7 @@ Enjoy!! :D
     "dimensions",
     "arrange",
   ];
-  const selfClosingTags = ["wait"];
+  const selfClosingTags = ["wait", "minlinefontsize"];
   const tagBodyRe = /^(\/?)([a-z0-9_-]+)(?:=([\s\S]+))?$/i;
   const escapedTagRe = /(\\+)(?=[\[\]])/g;
 
@@ -976,6 +1067,7 @@ Enjoy!! :D
     let match;
     let gradientOccurrenceSeq = 0;
     let arrangementOccurrenceSeq = 0;
+    const minLineSizes = [];
     const appendText = (segment) => {
       const graphemes = splitGraphemes(segment);
       for (const g of graphemes) {
@@ -1020,6 +1112,11 @@ Enjoy!! :D
       const tag = match[3].toLowerCase();
       const value = match[4];
       if (selfClosingTags.indexOf(tag) !== -1) {
+        if (tag === "minlinefontsize" && !closing) {
+          const minSize = Scratch.Cast.toNumber(value);
+          if (Number.isFinite(minSize) && minSize > 0)
+            minLineSizes.push({ index: out.length, size: minSize });
+        }
         i = match.index + match[0].length;
         continue;
       }
@@ -1138,6 +1235,7 @@ Enjoy!! :D
       i = match.index + match[0].length;
     }
     out.families = families;
+    out.minLineSizes = minLineSizes;
     const arrangementGroups = new Map();
     for (const char of out) {
       if (char.char === "\n") continue;
@@ -1348,6 +1446,8 @@ Enjoy!! :D
       letterSpacing: 0,
       lineSpacing: 1.2,
       listingPadding: true,
+      lineHeightUsesDefaultSize: false,
+      wordWrap: true,
       typingSpeeds: {
         default: 0.05,
         symbols: 0.05,
@@ -1447,6 +1547,8 @@ Enjoy!! :D
     return [
       state.rawText,
       state.listingPadding ? 1 : 0,
+      state.lineHeightUsesDefaultSize ? 1 : 0,
+      state.wordWrap === false ? 0 : 1,
       base.color,
       base.bold ? 1 : 0,
       base.italic ? 1 : 0,
@@ -1474,7 +1576,7 @@ Enjoy!! :D
     if (!state) {
       state = defaultState();
       target.setCustomState(stateKey, state);
-      installFencePatch(runtime.renderer);
+      installFencePatch(renderer);
     } else if (!state.iiMigrated) {
       const defaults = defaultState();
       state.textShadow = Object.assign(
@@ -1509,6 +1611,14 @@ Enjoy!! :D
         state.listingPadding === undefined
           ? defaults.listingPadding
           : Scratch.Cast.toBoolean(state.listingPadding);
+      state.lineHeightUsesDefaultSize =
+        state.lineHeightUsesDefaultSize === undefined
+          ? defaults.lineHeightUsesDefaultSize
+          : Scratch.Cast.toBoolean(state.lineHeightUsesDefaultSize);
+      state.wordWrap =
+        state.wordWrap === undefined
+          ? defaults.wordWrap
+          : Scratch.Cast.toBoolean(state.wordWrap);
       if (
         !["global", "native", "1x", "2x", "3x", "4x"].includes(
           state.renderResolution
@@ -1563,6 +1673,9 @@ Enjoy!! :D
     )
       state.renderResolution = "global";
     if (state.listingPadding === undefined) state.listingPadding = true;
+    if (state.lineHeightUsesDefaultSize === undefined)
+      state.lineHeightUsesDefaultSize = false;
+    if (state.wordWrap === undefined) state.wordWrap = true;
     if (state.mapMasksToStageCoordinates === undefined)
       state.mapMasksToStageCoordinates = false;
     if (
@@ -1669,7 +1782,7 @@ Enjoy!! :D
         } else {
           steps.push({
             content: match[0],
-            char: null,
+            char: match[1] ? "\\" : null,
           });
         }
       } else {
@@ -1708,6 +1821,8 @@ Enjoy!! :D
       letterSpacing: state.letterSpacing,
       lineSpacing: state.lineSpacing,
       listingPadding: state.listingPadding,
+      lineHeightUsesDefaultSize: state.lineHeightUsesDefaultSize,
+      wordWrap: state.wordWrap,
       typingSpeeds: Object.assign({}, state.typingSpeeds),
       customTypingSpeeds: Object.assign({}, state.customTypingSpeeds),
       maxWidth: state.maxWidth,
@@ -1780,6 +1895,10 @@ Enjoy!! :D
       state.lineSpacing = Math.max(0, settings.lineSpacing);
     if (typeof settings.listingPadding === "boolean")
       state.listingPadding = settings.listingPadding;
+    if (typeof settings.lineHeightUsesDefaultSize === "boolean")
+      state.lineHeightUsesDefaultSize = settings.lineHeightUsesDefaultSize;
+    if (typeof settings.wordWrap === "boolean")
+      state.wordWrap = settings.wordWrap;
     if (
       settings.typingSpeeds &&
       typeof settings.typingSpeeds === "object" &&
@@ -2029,7 +2148,7 @@ Enjoy!! :D
   let lastNativeResolution = null;
 
   function nativeResolutionScale() {
-    const canvas = runtime.renderer.canvas;
+    const canvas = renderer.canvas;
     if (!canvas) return 1;
     const stageWidth = runtime.stageWidth;
     let displayWidth = canvas.clientWidth;
@@ -2212,6 +2331,7 @@ Enjoy!! :D
     const isColorGlyph = isEmojiChar(char);
 
     glyphMeasureCtx.font = fontStr;
+    applyCanvasLanguage(glyphMeasureCtx, fontFamily);
     glyphMeasureCtx.textBaseline = "alphabetic";
     const box = computeGlyphBox(
       glyphMeasureCtx.measureText(char),
@@ -2228,6 +2348,7 @@ Enjoy!! :D
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.font = fontStr;
+    applyCanvasLanguage(ctx, fontFamily);
     ctx.textBaseline = "alphabetic";
     ctx.fillStyle = "#ffffff";
     try {
@@ -3568,7 +3689,6 @@ Enjoy!! :D
 
   function rasterizeCostumeFromSkin(costume, targetName, smoothing = true) {
     if (typeof costume.skinId !== "number") return null;
-    const renderer = runtime.renderer;
     const skin = renderer._allSkins && renderer._allSkins[costume.skinId];
     if (!skin) return null;
 
@@ -3729,7 +3849,6 @@ Enjoy!! :D
 
   function getMaskPlacement(costume, targetName) {
     if (targetName !== "Stage") return null;
-    const renderer = runtime.renderer;
     if (!renderer || !renderer._allSkins || typeof costume.skinId !== "number")
       return null;
     const skin = renderer._allSkins[costume.skinId];
@@ -3845,6 +3964,7 @@ Enjoy!! :D
     const cached = imageFontMetricsCache.get(key);
     if (cached) return cached;
     glyphMeasureCtx.font = `${fontStyle["font-style"]} ${fontStyle["font-weight"]} ${fontStyle["font-size"] * scale}px ${fontStyle["font-family"]}`;
+    applyCanvasLanguage(glyphMeasureCtx, fontStyle["font-family"]);
     glyphMeasureCtx.textBaseline = "alphabetic";
     const metrics = glyphMeasureCtx.measureText("M");
     const ascent =
@@ -3951,6 +4071,7 @@ Enjoy!! :D
 
     if (missing.length) {
       measureCtx.font = canvasFontString(run.fontStyle);
+      applyCanvasLanguage(measureCtx, run.fontStyle["font-family"]);
       measureCtx.textBaseline = "alphabetic";
       const spacing = letterSpacing || 0;
       const soloWidths = new Map();
@@ -4028,6 +4149,507 @@ Enjoy!! :D
     }
   }
 
+  function computeLineHeights(state, richChars, lines, lineSourceHardLine) {
+    const defaultLineHeight = state.baseStyle.size * state.lineSpacing;
+    const heights = new Array(lines.length).fill(defaultLineHeight);
+    if (state.lineHeightUsesDefaultSize || !lines.length) return heights;
+
+    const lineSizes = new Array(lines.length).fill(0);
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li];
+      let largest = 0;
+      for (let ci = 0; ci < line.length; ci++) {
+        const rc = line[ci];
+        if (rc.image) continue;
+        const size = Number(rc.size);
+        if (size > largest) largest = size;
+      }
+      lineSizes[li] = largest;
+    }
+
+    const markers = richChars.minLineSizes;
+    if (markers && markers.length) {
+      const lineStarts = new Array(lines.length).fill(0);
+      for (let li = 1; li < lines.length; li++) {
+        lineStarts[li] =
+          lineSourceHardLine[li] === lineSourceHardLine[li - 1]
+            ? lineStarts[li - 1] + lines[li - 1].length
+            : 0;
+      }
+      let hardLine = 0;
+      let offset = 0;
+      let markerIndex = 0;
+      let cursor = 0;
+      for (let index = 0; index <= richChars.length; index++) {
+        while (
+          markerIndex < markers.length &&
+          markers[markerIndex].index <= index
+        ) {
+          while (
+            cursor + 1 < lines.length &&
+            (lineSourceHardLine[cursor + 1] < hardLine ||
+              (lineSourceHardLine[cursor + 1] === hardLine &&
+                lineStarts[cursor + 1] <= offset))
+          )
+            cursor++;
+          if (markers[markerIndex].size > lineSizes[cursor])
+            lineSizes[cursor] = markers[markerIndex].size;
+          markerIndex++;
+        }
+        if (index < richChars.length) {
+          if (richChars[index].char === "\n") {
+            hardLine++;
+            offset = 0;
+          } else {
+            offset++;
+          }
+        }
+      }
+    }
+
+    for (let li = 0; li < lines.length; li++) {
+      const size = lineSizes[li] > 0 ? lineSizes[li] : state.baseStyle.size;
+      heights[li] = size * state.lineSpacing;
+    }
+    return heights;
+  }
+
+  const zeroWidthFormatChars = new Set(["\u200B", "\u00AD", "\u2060", "\uFEFF"]);
+
+  const lineBreakWordSegmenter =
+    typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+      ? new Intl.Segmenter(undefined, { granularity: "word" })
+      : null;
+
+  const lineBreakSets = {
+    breakAfter: new Set([
+      0x09, 0xad, 0x58a, 0x5be, 0x964, 0x965, 0xe5a, 0xe5b, 0x1680, 0x2000,
+      0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2008, 0x2009, 0x200a,
+      0x2010, 0x2012, 0x2013, 0x2027, 0x205f, 0x3000, 0x7c,
+    ]),
+    breakBefore: new Set([0xb4, 0x1ffd, 0x2c8, 0x2cc, 0x2df]),
+    glue: new Set([0xa0, 0x202f, 0x2007, 0x2011, 0x180e, 0x34f]),
+    inseparable: new Set([0x2024, 0x2025, 0x2026, 0xfe19]),
+    infix: new Set([
+      0x2c, 0x2e, 0x3a, 0x3b, 0x37e, 0x589, 0x60c, 0x60d, 0x7f8, 0x2044,
+      0xfe10, 0xfe13, 0xfe14,
+    ]),
+    exclamation: new Set([
+      0x21, 0x3f, 0x5c6, 0x61b, 0x61e, 0x61f, 0x6d4, 0x7f9, 0xf0d, 0xff01,
+      0xff1f,
+    ]),
+    nonstarter: new Set([
+      0x17d6, 0x203c, 0x203d, 0x2047, 0x2048, 0x2049, 0x3005, 0x301c, 0x303b,
+      0x303c, 0x309b, 0x309c, 0x309d, 0x309e, 0x30a0, 0x30fb, 0x30fd, 0x30fe,
+      0xfe54, 0xfe55, 0xff1a, 0xff1b, 0xff65, 0xff9e, 0xff9f,
+    ]),
+    closePunctuation: new Set([
+      0x3001, 0x3002, 0xfe11, 0xfe12, 0xfe50, 0xfe52, 0xff0c, 0xff0e, 0xff61,
+      0xff64,
+    ]),
+    postfix: new Set([
+      0x25, 0xa2, 0xb0, 0x60b, 0x66a, 0x2030, 0x2031, 0x2032, 0x2033, 0x2034,
+      0x2035, 0x2036, 0x2037, 0x20a7, 0x2103, 0x2109, 0xfdfc, 0xfe6a, 0xff05,
+      0xffe0,
+    ]),
+    prefix: new Set([0x2b, 0x5c, 0xb1, 0x2116, 0x2212, 0x2213]),
+    openExtra: new Set([0xa1, 0xbf, 0x2e18]),
+  };
+
+  const lineBreakPatterns = {
+    open: /^\p{Ps}/u,
+    close: /^\p{Pe}/u,
+    initialQuote: /^\p{Pi}/u,
+    finalQuote: /^\p{Pf}/u,
+    digit: /^\p{Nd}/u,
+    currency: /^\p{Sc}/u,
+    hebrew: /^(?=\p{L})\p{Script=Hebrew}/u,
+    southEastAsian:
+      /^[\u0E00-\u0EFF\u1000-\u109F\u1780-\u17FF\u1950-\u19DF\u1A20-\u1AAF\uA9E0-\uA9FF\uAA60-\uAADF]/u,
+    pictographic: /^\p{Extended_Pictographic}/u,
+  };
+
+  const lineBreakNumericPairs = new Set([
+    "CL|PO",
+    "CP|PO",
+    "CL|PR",
+    "CP|PR",
+    "NU|PO",
+    "NU|PR",
+    "PO|OP",
+    "PO|NU",
+    "PR|OP",
+    "PR|NU",
+    "HY|NU",
+    "IS|NU",
+    "NU|NU",
+    "SY|NU",
+  ]);
+  const lineBreakFinalQuoteFollowers = new Set([
+    "SP",
+    "GL",
+    "WJ",
+    "CL",
+    "QU",
+    "QI",
+    "QF",
+    "CP",
+    "EX",
+    "IS",
+    "SY",
+    "ZW",
+  ]);
+  const lineBreakQuoteStartContext = new Set([
+    "OP",
+    "QU",
+    "QI",
+    "QF",
+    "GL",
+    "SP",
+    "ZW",
+  ]);
+  const lineBreakClassCache = new Map();
+
+  function isIdeographicCodePoint(cp) {
+    return (
+      (cp >= 0x1100 && cp <= 0x11ff) ||
+      (cp >= 0x2e80 && cp <= 0x2fff) ||
+      (cp >= 0x3040 && cp <= 0x33ff) ||
+      (cp >= 0x3400 && cp <= 0x4dbf) ||
+      (cp >= 0x4e00 && cp <= 0xa4cf) ||
+      (cp >= 0xa960 && cp <= 0xa97f) ||
+      (cp >= 0xac00 && cp <= 0xd7ff) ||
+      (cp >= 0xf900 && cp <= 0xfaff) ||
+      (cp >= 0xfe30 && cp <= 0xfe4f) ||
+      (cp >= 0xff00 && cp <= 0xffef) ||
+      (cp >= 0x1b000 && cp <= 0x1b16f) ||
+      (cp >= 0x20000 && cp <= 0x3fffd)
+    );
+  }
+
+  function computeLineBreakClass(char) {
+    const cp = char.codePointAt(0);
+    if (cp === 0x20) return "SP";
+    if (cp === 0x200b) return "ZW";
+    if (cp === 0x2060 || cp === 0xfeff) return "WJ";
+    if (lineBreakSets.glue.has(cp)) return "GL";
+    if (cp === 0x2d) return "HY";
+    if (lineBreakSets.breakAfter.has(cp)) return "BA";
+    if (cp === 0x2014) return "B2";
+    if (lineBreakSets.breakBefore.has(cp)) return "BB";
+    if (lineBreakSets.inseparable.has(cp)) return "IN";
+    if (lineBreakSets.infix.has(cp)) return "IS";
+    if (cp === 0x2f) return "SY";
+    if (lineBreakSets.exclamation.has(cp)) return "EX";
+    if (cp === 0x29 || cp === 0x5d) return "CP";
+    if (lineBreakSets.nonstarter.has(cp)) return "NS";
+    if (lineBreakSets.closePunctuation.has(cp)) return "CL";
+    if (lineBreakSets.postfix.has(cp)) return "PO";
+    if (lineBreakSets.prefix.has(cp)) return "PR";
+    if (cp === 0x22 || cp === 0x27) return "QU";
+    if (lineBreakSets.openExtra.has(cp) || lineBreakPatterns.open.test(char))
+      return "OP";
+    if (lineBreakPatterns.close.test(char)) return "CL";
+    if (lineBreakPatterns.initialQuote.test(char)) return "QI";
+    if (lineBreakPatterns.finalQuote.test(char)) return "QF";
+    if (cp === 0x66b || cp === 0x66c) return "NU";
+    if (lineBreakPatterns.digit.test(char))
+      return cp >= 0xff10 && cp <= 0xff19 ? "ID" : "NU";
+    if (lineBreakPatterns.currency.test(char)) return "PR";
+    if (lineBreakPatterns.hebrew.test(char)) return "HL";
+    if (lineBreakWordSegmenter && lineBreakPatterns.southEastAsian.test(char))
+      return "SA";
+    if (isIdeographicCodePoint(cp)) return "ID";
+    if (cp >= 0x1f000 && lineBreakPatterns.pictographic.test(char)) return "ID";
+    return "AL";
+  }
+
+  function lineBreakClass(char) {
+    let cached = lineBreakClassCache.get(char);
+    if (cached !== undefined) return cached;
+    cached = computeLineBreakClass(char);
+    if (lineBreakClassCache.size >= 8192) lineBreakClassCache.clear();
+    lineBreakClassCache.set(char, cached);
+    return cached;
+  }
+
+  function isQuoteLineBreakClass(cls) {
+    return cls === "QU" || cls === "QI" || cls === "QF";
+  }
+
+  function markSouthEastAsianRuns(chars, classes) {
+    let marks = null;
+    const count = classes.length;
+    let i = 0;
+    while (i < count) {
+      if (classes[i] !== "SA") {
+        i++;
+        continue;
+      }
+      let end = i;
+      while (end < count && classes[end] === "SA") end++;
+      if (!marks) marks = new Uint8Array(count);
+      const offsets = [];
+      let text = "";
+      for (let k = i; k < end; k++) {
+        offsets.push(text.length);
+        text += chars[k].char;
+      }
+      const boundaries = new Set();
+      for (const segment of lineBreakWordSegmenter.segment(text)) {
+        boundaries.add(segment.index + segment.segment.length);
+      }
+      for (let k = i; k < end; k++) {
+        const stop = k + 1 < end ? offsets[k + 1] : text.length;
+        marks[k] = boundaries.has(stop) ? 2 : 1;
+        classes[k] = "AL";
+      }
+      i = end;
+    }
+    return marks;
+  }
+
+  function breakAllowedAfter(
+    chars,
+    classes,
+    quoteStart,
+    southEastAsian,
+    i,
+    lastNonSpace
+  ) {
+    const before = classes[i];
+    const after = classes[i + 1];
+    const reach = lastNonSpace >= 0 ? classes[lastNonSpace] : "SOT";
+    if (southEastAsian && southEastAsian[i] && southEastAsian[i + 1])
+      return southEastAsian[i] === 2;
+    if (after === "SP" || after === "ZW") return false;
+    if (reach === "ZW") return true;
+    if (before === "WJ" || after === "WJ") return false;
+    if (before === "GL") return false;
+    if (
+      after === "GL" &&
+      before !== "SP" &&
+      before !== "BA" &&
+      before !== "HY"
+    )
+      return false;
+    if (after === "CL" || after === "CP" || after === "EX" || after === "SY")
+      return false;
+    if (reach === "OP") return false;
+    if (reach === "QI" && quoteStart[lastNonSpace]) return false;
+    if (after === "QF") {
+      const next = i + 2 < classes.length ? classes[i + 2] : "EOT";
+      if (next === "EOT" || lineBreakFinalQuoteFollowers.has(next))
+        return false;
+    }
+    if (before === "SP" && after === "IS" && classes[i + 2] === "NU")
+      return true;
+    if (after === "IS") return false;
+    if ((reach === "CL" || reach === "CP") && after === "NS") return false;
+    if (reach === "B2" && after === "B2") return false;
+    if (before === "SP") return true;
+    if (isQuoteLineBreakClass(before) || isQuoteLineBreakClass(after))
+      return false;
+    if (
+      (before === "HY" || chars[i].char === "\u2010") &&
+      (i === 0 ||
+        classes[i - 1] === "SP" ||
+        classes[i - 1] === "ZW" ||
+        classes[i - 1] === "GL") &&
+      (after === "AL" || after === "HL")
+    )
+      return false;
+    if (after === "BA" || after === "HY" || after === "NS" || before === "BB")
+      return false;
+    if (
+      (before === "HY" || before === "BA") &&
+      i > 0 &&
+      classes[i - 1] === "HL"
+    )
+      return false;
+    if (before === "SY" && after === "HL") return false;
+    if (after === "IN") return false;
+    if ((before === "AL" || before === "HL") && after === "NU") return false;
+    if (before === "NU" && (after === "AL" || after === "HL")) return false;
+    if (before === "PR" && after === "ID") return false;
+    if (before === "ID" && after === "PO") return false;
+    if (
+      (before === "PR" || before === "PO") &&
+      (after === "AL" || after === "HL")
+    )
+      return false;
+    if (
+      (before === "AL" || before === "HL") &&
+      (after === "PR" || after === "PO")
+    )
+      return false;
+    if (lineBreakNumericPairs.has(before + "|" + after)) return false;
+    if ((before === "AL" || before === "HL") && (after === "AL" || after === "HL"))
+      return false;
+    if (before === "IS" && (after === "AL" || after === "HL")) return false;
+    if (
+      (before === "AL" || before === "HL" || before === "NU") &&
+      after === "OP" &&
+      chars[i + 1].char.codePointAt(0) < 0x2e80
+    )
+      return false;
+    if (
+      before === "CP" &&
+      (after === "AL" || after === "HL" || after === "NU") &&
+      chars[i].char.codePointAt(0) < 0x2e80
+    )
+      return false;
+    return true;
+  }
+
+  function lineBreakOpportunities(chars) {
+    const count = chars.length;
+    const result = new Uint8Array(count);
+    if (!count) return result;
+    const classes = new Array(count);
+    for (let i = 0; i < count; i++) {
+      const rc = chars[i];
+      classes[i] = rc.image ? "ID" : lineBreakClass(rc.char);
+    }
+    const southEastAsian = markSouthEastAsianRuns(chars, classes);
+    const quoteStart = new Uint8Array(count);
+    for (let i = 0; i < count; i++) {
+      if (classes[i] !== "QI") continue;
+      if (i === 0 || lineBreakQuoteStartContext.has(classes[i - 1]))
+        quoteStart[i] = 1;
+    }
+    let lastNonSpace = -1;
+    for (let i = 0; i < count - 1; i++) {
+      if (classes[i] !== "SP") lastNonSpace = i;
+      result[i] = breakAllowedAfter(
+        chars,
+        classes,
+        quoteStart,
+        southEastAsian,
+        i,
+        lastNonSpace
+      )
+        ? 1
+        : 0;
+    }
+    result[count - 1] = 1;
+    return result;
+  }
+
+  function measureHyphenAdvance(measureCtx, rc, letterSpacing) {
+    const probe = {
+      char: "-",
+      size: rc.size,
+      font: rc.font,
+      bold: rc.bold,
+      italic: rc.italic,
+    };
+    const run = {
+      chars: [probe],
+      style: probe,
+      fontStyle: shapingFontStyle(probe),
+    };
+    measureCharsIndividually(measureCtx, run, letterSpacing);
+    return run.positions[0].advance * (rc.dimensionScaleX || 1);
+  }
+
+  function wrapHardLine(measureCtx, hardLine, wrapLimit, letterSpacing) {
+    const count = hardLine.length;
+    if (!count || !Number.isFinite(wrapLimit)) {
+      for (let i = 0; i < count; i++) hardLine[i]._hang = false;
+      return [{ chars: hardLine, softWrapped: false }];
+    }
+
+    const opportunities = lineBreakOpportunities(hardLine);
+    const tolerance = 0.001;
+    const result = [];
+    const advanceOf = (rc) => (rc._width || 0) + (rc._trailingCollapse || 0);
+
+    const emit = (from, to, hyphen) => {
+      const chars = hardLine.slice(from, to);
+      for (let k = 0; k < chars.length; k++) chars[k]._hang = false;
+      if (hyphen > 0 && chars.length) {
+        const last = chars[chars.length - 1];
+        chars[chars.length - 1] = Object.assign({}, last, {
+          char: "-",
+          _width: hyphen,
+          _hang: false,
+        });
+      }
+      const softWrapped = to < count;
+      if (softWrapped) {
+        for (let k = chars.length - 1; k >= 0 && chars[k].char === " "; k--)
+          chars[k]._hang = true;
+      }
+      result.push({ chars, softWrapped });
+    };
+
+    let lineStart = 0;
+    let width = 0;
+    let trailing = 0;
+    let candidates = [];
+    const addCandidate = (index) => {
+      const rc = hardLine[index];
+      candidates.push({
+        index,
+        width: width - trailing,
+        hyphen:
+          rc.char === "\u00AD"
+            ? measureHyphenAdvance(measureCtx, rc, letterSpacing)
+            : 0,
+      });
+    };
+
+    let i = 0;
+    while (i < count) {
+      const rc = hardLine[i];
+      const advance = advanceOf(rc);
+      const hangs = rc.char === " ";
+      if (!hangs && i > lineStart && width + advance > wrapLimit + tolerance) {
+        let chosen = null;
+        while (candidates.length) {
+          const candidate = candidates.pop();
+          if (
+            !candidate.hyphen ||
+            candidate.width + candidate.hyphen <= wrapLimit + tolerance
+          ) {
+            chosen = candidate;
+            break;
+          }
+        }
+        const breakAt = chosen ? chosen.index + 1 : i;
+        emit(lineStart, breakAt, chosen ? chosen.hyphen : 0);
+        lineStart = breakAt;
+        width = 0;
+        trailing = 0;
+        candidates = [];
+        for (let k = lineStart; k < i; k++) {
+          const moved = hardLine[k];
+          const movedAdvance = advanceOf(moved);
+          width += movedAdvance;
+          trailing = moved.char === " " ? trailing + movedAdvance : 0;
+          if (opportunities[k]) addCandidate(k);
+        }
+        continue;
+      }
+      width += advance;
+      trailing = hangs ? trailing + advance : 0;
+      if (opportunities[i] && i < count - 1) addCandidate(i);
+      i++;
+    }
+    emit(lineStart, count, 0);
+    return result;
+  }
+
+  function hardLineListIndent(state, hardLine) {
+    if (!state.listingPadding) return 0;
+    const start = hardLine
+      .map((rc) => rc.char)
+      .join("")
+      .match(/^\s*(?:\d+[.)]|[-–—'’])\s+/u);
+    return start ? state.baseStyle.size * 0.75 : 0;
+  }
+
   function measureRichText(measureCtx, richChars, state) {
     const hardLines = [[]];
     for (const rc of richChars) {
@@ -4045,8 +4667,9 @@ Enjoy!! :D
       if (runs.length) measureShapedRuns(measureCtx, runs, state.letterSpacing);
       for (const run of runs) {
         for (let i = 0; i < run.chars.length; i++) {
-          run.chars[i]._width =
-            run.positions[i].advance * (run.chars[i].dimensionScaleX || 1);
+          run.chars[i]._width = zeroWidthFormatChars.has(run.chars[i].char)
+            ? 0
+            : run.positions[i].advance * (run.chars[i].dimensionScaleX || 1);
         }
       }
       hardLineRunsCache.push(runs);
@@ -4060,10 +4683,13 @@ Enjoy!! :D
 
     let maxWidth = 0;
     const wrapLimit =
-      state.maxWidth && state.maxWidth > 0 ? state.maxWidth : Infinity;
+      state.wordWrap !== false && state.maxWidth && state.maxWidth > 0
+        ? state.maxWidth
+        : Infinity;
     const wrappedLineSourceHardLine = [];
     const lineSourceHardLine = [];
 
+    const lineSoftWrapped = [];
     for (
       let hardLineIndex = 0;
       hardLineIndex < hardLines.length;
@@ -4071,64 +4697,22 @@ Enjoy!! :D
     ) {
       const hardLine = hardLines[hardLineIndex];
       const linesBeforeThisHardLine = lines.length;
-      let currentLine = [];
-      let currentLineWidth = 0;
-
-      for (let i = 0; i < hardLine.length; i++) {
-        const rc = hardLine[i];
-        const w = rc._width;
-
-        if (currentLineWidth + w > wrapLimit && currentLine.length > 0) {
-          let spaceIdx = -1;
-          for (let j = currentLine.length - 1; j >= 0; j--) {
-            if (currentLine[j].char === " " || currentLine[j].char === "-") {
-              spaceIdx = j;
-              break;
-            }
-          }
-
-          if (spaceIdx !== -1 && spaceIdx < currentLine.length - 1) {
-            const nextLineInitial = currentLine.splice(spaceIdx + 1);
-            let nextLineWidth = 0;
-            for (let k = 0; k < nextLineInitial.length; k++) {
-              nextLineWidth += nextLineInitial[k]._width;
-              if (nextLineInitial[k]._trailingCollapse)
-                nextLineWidth += nextLineInitial[k]._trailingCollapse;
-            }
-            currentLineWidth -= nextLineWidth;
-
-            lineSourceHardLine[lines.length] = hardLineIndex;
-            lines.push(currentLine);
-            lineWidths.push(currentLineWidth);
-            if (currentLineWidth > maxWidth) maxWidth = currentLineWidth;
-
-            currentLine = nextLineInitial;
-            currentLineWidth = nextLineWidth;
-          } else {
-            lineSourceHardLine[lines.length] = hardLineIndex;
-            lines.push(currentLine);
-            lineWidths.push(currentLineWidth);
-            if (currentLineWidth > maxWidth) maxWidth = currentLineWidth;
-
-            currentLine = [];
-            currentLineWidth = 0;
-          }
+      const wrappedLines = wrapHardLine(
+        measureCtx,
+        hardLine,
+        Math.max(1, wrapLimit - hardLineListIndent(state, hardLine)),
+        state.letterSpacing
+      );
+      for (const wrappedLine of wrappedLines) {
+        let wrappedWidth = 0;
+        for (const rc of wrappedLine.chars) {
+          wrappedWidth += (rc._width || 0) + (rc._trailingCollapse || 0);
         }
-
-        currentLine.push(rc);
-        currentLineWidth += w;
-        if (rc._trailingCollapse) currentLineWidth += rc._trailingCollapse;
-      }
-
-      if (currentLine.length > 0) {
         lineSourceHardLine[lines.length] = hardLineIndex;
-        lines.push(currentLine);
-        lineWidths.push(currentLineWidth);
-        if (currentLineWidth > maxWidth) maxWidth = currentLineWidth;
-      } else if (hardLine.length === 0) {
-        lineSourceHardLine[lines.length] = hardLineIndex;
-        lines.push([]);
-        lineWidths.push(0);
+        lines.push(wrappedLine.chars);
+        lineSoftWrapped.push(wrappedLine.softWrapped);
+        lineWidths.push(wrappedWidth);
+        if (wrappedWidth > maxWidth) maxWidth = wrappedWidth;
       }
 
       if (lines.length - linesBeforeThisHardLine === 1) {
@@ -4136,15 +4720,9 @@ Enjoy!! :D
       }
     }
 
-    const lineListIndents = lines.map((line, lineIndex) => {
-      if (!state.listingPadding) return 0;
-      const sourceLine = hardLines[lineSourceHardLine[lineIndex]] || [];
-      const start = sourceLine
-        .map((rc) => rc.char)
-        .join("")
-        .match(/^\s*(?:\d+[.)]|[-–—'’])\s+/u);
-      return start ? state.baseStyle.size * 0.75 : 0;
-    });
+    const lineListIndents = lines.map((line, lineIndex) =>
+      hardLineListIndent(state, hardLines[lineSourceHardLine[lineIndex]] || [])
+    );
 
     const arrangementBounds = new Map();
     for (const rc of richChars) {
@@ -4181,6 +4759,7 @@ Enjoy!! :D
       const arrangementStarts = new Map();
       let hasArrangement = false;
       let flowX = lineListIndents[li];
+      let hangStartX = null;
       for (const rc of line) {
         if (!rc.arrangementOffset) continue;
         hasArrangement = true;
@@ -4203,22 +4782,35 @@ Enjoy!! :D
           }
           rc._flowCenterX = start + rc.arrangementOffset.x;
         } else {
+          if (rc._hang && hangStartX === null) hangStartX = flowX;
           rc._flowCenterX = flowX + (rc._width || 0) / 2;
           flowX += (rc._width || 0) + (rc._trailingCollapse || 0);
         }
       }
-      bounds.maxX = flowX;
-      lineTextWidths.push(flowX);
+      const visibleEndX = hangStartX === null ? flowX : hangStartX;
+      bounds.maxX = visibleEndX;
+      lineTextWidths.push(visibleEndX);
       lineBounds.push(bounds);
       lineArrangementYBounds.push(yBounds);
       lineHasArrangement.push(hasArrangement);
-      lineWidths[li] = flowX;
+      lineWidths[li] = visibleEndX;
       maxWidth = Math.max(maxWidth, lineWidths[li]);
     }
 
-    const lineHeight = state.baseStyle.size * state.lineSpacing;
+    const lineHeights = computeLineHeights(
+      state,
+      richChars,
+      lines,
+      lineSourceHardLine
+    );
+    const lineCenterBases = new Array(lines.length);
+    let lineTop = 0;
+    for (let li = 0; li < lines.length; li++) {
+      lineCenterBases[li] = lineTop + lineHeights[li] / 2;
+      lineTop += lineHeights[li];
+    }
     const lineVerticalOffsets = new Array(lines.length).fill(0);
-    const lineImageHeightExtras = lines.map((line) => {
+    const lineImageHeightExtras = lines.map((line, li) => {
       let imageHeight = 0;
       for (const rc of line) {
         if (!rc.image) continue;
@@ -4228,7 +4820,10 @@ Enjoy!! :D
           metrics.height * (rc.dimensionScaleY || 1)
         );
       }
-      return Math.max(0, imageHeight + state.baseStyle.size * 0.4 - lineHeight);
+      return Math.max(
+        0,
+        imageHeight + state.baseStyle.size * 0.4 - lineHeights[li]
+      );
     });
     if (lineImageHeightExtras.length)
       lineVerticalOffsets[0] = lineImageHeightExtras[0] / 2;
@@ -4247,10 +4842,9 @@ Enjoy!! :D
     let contentMinY = Infinity;
     let contentMaxY = -Infinity;
     for (let li = 0; li < lines.length; li++) {
-      const lineCenterY =
-        li * lineHeight + lineVerticalOffsets[li] + lineHeight / 2;
+      const lineCenterY = lineCenterBases[li] + lineVerticalOffsets[li];
       const bounds = lineArrangementYBounds[li];
-      const lineHalfHeight = (lineHeight + lineImageHeightExtras[li]) / 2;
+      const lineHalfHeight = (lineHeights[li] + lineImageHeightExtras[li]) / 2;
       contentMinY = Math.min(
         contentMinY,
         lineCenterY - bounds.maxY - lineHalfHeight
@@ -4361,6 +4955,9 @@ Enjoy!! :D
       lineBounds,
       lineHasArrangement,
       lineVerticalOffsets,
+      lineHeights,
+      lineCenterBases,
+      lineSoftWrapped,
       lineVerticalOriginOffset,
       totalHeight,
       maxWidth,
@@ -4457,7 +5054,6 @@ Enjoy!! :D
     const spans = new Map();
     if (!measured.lines.length) return spans;
 
-    const lineHeight = state.baseStyle.size * state.lineSpacing;
     const totalHeight = measured.totalHeight;
     const textStartY = -totalHeight / 2;
     const effectiveWidth = Math.max(
@@ -4507,9 +5103,8 @@ Enjoy!! :D
       const baseCenterY =
         textStartY +
         measured.lineVerticalOriginOffset +
-        li * lineHeight +
-        measured.lineVerticalOffsets[li] +
-        lineHeight * 0.5;
+        measured.lineCenterBases[li] +
+        measured.lineVerticalOffsets[li];
 
       for (const run of runs) {
         const runOriginX = lineX + run.runStartX;
@@ -4602,7 +5197,7 @@ Enjoy!! :D
     if (state.typingBoxWidth > width) width = state.typingBoxWidth;
     if (state.typingBoxHeight > height) height = state.typingBoxHeight;
 
-    if (state.maxWidth && state.maxWidth > 0)
+    if (state.wordWrap !== false && state.maxWidth && state.maxWidth > 0)
       width = Math.min(width, state.maxWidth);
     if (state.maxHeight && state.maxHeight > 0)
       height = Math.min(height, state.maxHeight);
@@ -5083,7 +5678,6 @@ Enjoy!! :D
   let preDrawFlushActive = false;
 
   function ensurePreDrawHook() {
-    const renderer = runtime.renderer;
     if (!renderer || typeof renderer.draw !== "function") return false;
     if (!renderer.draw.irisTextWrapped) {
       const originalDraw = renderer.draw;
@@ -5124,7 +5718,6 @@ Enjoy!! :D
   let cullEmptyCanvas = null;
 
   function getStageBounds() {
-    const renderer = runtime.renderer;
     const left = renderer ? renderer._xLeft : NaN;
     const right = renderer ? renderer._xRight : NaN;
     const bottom = renderer ? renderer._yBottom : NaN;
@@ -5150,7 +5743,6 @@ Enjoy!! :D
   }
 
   function getDrawableTransform(target) {
-    const renderer = runtime.renderer;
     if (
       !renderer ||
       !renderer._allDrawables ||
@@ -5331,11 +5923,10 @@ Enjoy!! :D
     let maxX = -Infinity;
     let maxY = -Infinity;
 
-    const backgroundBorderSize = Math.max(
-      0,
-      Scratch.Cast.toNumber(state.textBackgroundBorder.size)
-    );
-    if (state.textBackground.enabled || backgroundBorderSize > 0) {
+    const backgroundBorderSize = state.textBackground.enabled
+      ? Math.max(0, Scratch.Cast.toNumber(state.textBackgroundBorder.size))
+      : 0;
+    if (state.textBackground.enabled) {
       const padding = Math.max(
         0,
         Scratch.Cast.toNumber(state.textBackground.padding)
@@ -5511,7 +6102,6 @@ Enjoy!! :D
   }
 
   function repairSkinBindings() {
-    const renderer = runtime.renderer;
     const targets = runtime.targets;
     for (let i = 0; i < targets.length; i++) {
       const target = targets[i];
@@ -5860,6 +6450,7 @@ Enjoy!! :D
       state.fontsPendingAtMeasure ||
       !layout.lineHasArrangement ||
       !layout.lineVerticalOffsets ||
+      !layout.lineCenterBases ||
       !layout.lineBounds
     ) {
       const richChars = parseRichText(state.rawText, state.baseStyle);
@@ -5912,6 +6503,9 @@ Enjoy!! :D
       lineBounds,
       lineHasArrangement,
       lineVerticalOffsets,
+      lineHeights,
+      lineCenterBases,
+      lineSoftWrapped,
       lineVerticalOriginOffset,
       totalHeight,
       maxWidth,
@@ -5932,7 +6526,9 @@ Enjoy!! :D
       0,
       Scratch.Cast.toNumber(state.textBackground.padding),
       Scratch.Cast.toNumber(state.textBackground.padding) +
-        Scratch.Cast.toNumber(state.textBackgroundBorder.size),
+        (state.textBackground.enabled
+          ? Scratch.Cast.toNumber(state.textBackgroundBorder.size)
+          : 0),
       Scratch.Cast.toNumber(state.textBorder.size),
       Scratch.Cast.toNumber(state.textShadow.blur) * 3 +
         Math.abs(Scratch.Cast.toNumber(state.textShadow.offsetX)),
@@ -5997,9 +6593,9 @@ Enjoy!! :D
       );
       const justifySpaceCount =
         state.align === "justify" &&
-        li < lines.length - 1 &&
+        lineSoftWrapped[li] &&
         effectiveMaxWidth > lineWidths[li]
-          ? lines[li].filter((rc) => rc.char === " ").length
+          ? lines[li].filter((rc) => rc.char === " " && !rc._hang).length
           : 0;
       const justifyExtra =
         justifySpaceCount > 0
@@ -6008,9 +6604,8 @@ Enjoy!! :D
       const lineCenterY =
         -totalHeight / 2 +
         lineVerticalOriginOffset +
-        li * lineHeight +
-        lineVerticalOffsets[li] +
-        lineHeight * 0.5;
+        lineCenterBases[li] +
+        lineVerticalOffsets[li];
       let spacesBefore = 0;
 
       for (const run of lineRuns[li]) {
@@ -6086,13 +6681,28 @@ Enjoy!! :D
       -minCharacterY - effectiveMaxHeight / 2 + characterGrace,
       maxCharacterY - effectiveMaxHeight / 2 + characterGrace
     );
+    if (state.textBackground.enabled) {
+      const backgroundReach =
+        Math.max(0, Scratch.Cast.toNumber(state.textBackground.padding)) +
+        Math.max(0, Scratch.Cast.toNumber(state.textBackgroundBorder.size)) +
+        2;
+      const heightOverflow = Math.max(0, totalHeight - effectiveMaxHeight);
+      padY = Math.max(
+        padY,
+        backgroundReach +
+          (state.growDownwardOnly ? heightOverflow : heightOverflow / 2)
+      );
+    }
 
     const docW = Math.ceil(effectiveMaxWidth + padX * 2);
     const docH = Math.ceil(effectiveMaxHeight + padY * 2);
 
     const originX = docW / 2;
     const originY = state.growDownwardOnly ? padY + totalHeight / 2 : docH / 2;
-    const anchorY = state.growDownwardOnly ? padY + lineHeight / 2 : originY;
+    const firstLineHeight = lineHeights.length ? lineHeights[0] : lineHeight;
+    const anchorY = state.growDownwardOnly
+      ? padY + firstLineHeight / 2
+      : originY;
 
     let textBoxOffsetX = 0;
     let textBoxWidth = maxWidth;
@@ -6231,9 +6841,9 @@ Enjoy!! :D
           : lineTextWidths[li];
         const justifySpaceCount =
           state.align === "justify" &&
-          li < lines.length - 1 &&
+          lineSoftWrapped[li] &&
           effectiveMaxWidth > lineW
-            ? line.filter((rc) => rc.char === " ").length
+            ? line.filter((rc) => rc.char === " " && !rc._hang).length
             : 0;
         const justifyExtra =
           justifySpaceCount > 0
@@ -6254,9 +6864,8 @@ Enjoy!! :D
         const baseCenterY =
           textStartY +
           lineVerticalOriginOffset +
-          li * lineHeight +
-          lineVerticalOffsets[li] +
-          lineHeight * 0.5;
+          lineCenterBases[li] +
+          lineVerticalOffsets[li];
 
         let spacesBefore = 0;
         for (const run of runs) {
@@ -6582,6 +7191,7 @@ Enjoy!! :D
   }
 
   const loadedDocumentFonts = new Set();
+  for (const font of languageFonts) loadedDocumentFonts.add(font.id);
   const pendingDocumentFonts = new Map();
   const fontLoadMaxRetries = 8;
   const fontLoadRetryDelayMs = 150;
@@ -9104,10 +9714,11 @@ Enjoy!! :D
     };
 
     const background = state.textBackground;
-    const backgroundBorderSize =
-      Math.max(0, Scratch.Cast.toNumber(state.textBackgroundBorder.size)) *
-      destScale;
-    if (background.enabled || backgroundBorderSize > 0) {
+    const backgroundBorderSize = background.enabled
+      ? Math.max(0, Scratch.Cast.toNumber(state.textBackgroundBorder.size)) *
+        destScale
+      : 0;
+    if (background.enabled) {
       const padding =
         Math.max(0, Scratch.Cast.toNumber(background.padding)) * destScale;
       const width = textWidth * destScale + padding * 2;
@@ -9120,7 +9731,7 @@ Enjoy!! :D
       const borderRoundness = clampPercentToUnit(
         Scratch.Cast.toNumber(state.textBackgroundBorder.roundness)
       );
-      if (backgroundBorderSize > 0 && background.enabled) {
+      if (backgroundBorderSize > 0) {
         const borderWidth = width + backgroundBorderSize * 2;
         const borderHeight = height + backgroundBorderSize * 2;
         const borderRadius = Math.min(
@@ -9145,25 +9756,7 @@ Enjoy!! :D
           state.textBackgroundBorder.color,
           1
         );
-      } else if (backgroundBorderSize > 0) {
-        const borderWidth = width + backgroundBorderSize * 2;
-        const borderHeight = height + backgroundBorderSize * 2;
-        const borderRadius = Math.min(
-          rawRadius + backgroundBorderSize * borderRoundness,
-          borderWidth / 2,
-          borderHeight / 2
-        );
-        glDrawRoundRect(
-          comp,
-          x + width / 2,
-          y + height / 2,
-          borderWidth,
-          borderHeight,
-          borderRadius,
-          state.textBackgroundBorder.color,
-          1
-        );
-      } else if (background.enabled) {
+      } else {
         const opacity = clampPercentToUnit(
           Scratch.Cast.toNumber(background.opacity)
         );
@@ -9990,7 +10583,6 @@ Enjoy!! :D
     resolution
   ) {
     const state = getState(target);
-    const renderer = runtime.renderer;
     const rotationCenter = [
       anchorX != null ? anchorX : width / 2,
       anchorY != null ? anchorY : height / 2,
@@ -10049,11 +10641,11 @@ Enjoy!! :D
     state.charMasksVersion++;
     state.charMaskGeometryVersion++;
     const costume = target.getCurrentCostume();
-    if (costume && runtime.renderer) {
-      runtime.renderer.updateDrawableSkinId(target.drawableID, costume.skinId);
+    if (costume) {
+      renderer.updateDrawableSkinId(target.drawableID, costume.skinId);
       if (state.skinId !== null) {
-        if (runtime.renderer._allSkins[state.skinId])
-          runtime.renderer.destroySkin(state.skinId);
+        if (renderer._allSkins[state.skinId])
+          renderer.destroySkin(state.skinId);
         state.skinId = null;
       }
       releaseStateOutputCanvas(state);
@@ -10216,7 +10808,7 @@ Enjoy!! :D
         runtime.on("RUNTIME_UNPAUSED", this._onRuntimeUnpaused);
       }
       runtime.ext_irisText = this;
-      installFencePatch(runtime.renderer);
+      installFencePatch(renderer);
       if (typeof runtime.registerCompiledExtensionBlocks === "function") {
         runtime.registerCompiledExtensionBlocks(
           "irisText",
@@ -10455,8 +11047,8 @@ Enjoy!! :D
     _onTargetRemoved(target) {
       glyphWorker.waiters.delete(target);
       const state = target.getCustomState(stateKey);
-      if (state && state.skinId !== null && runtime.renderer) {
-        runtime.renderer.destroySkin(state.skinId);
+      if (state && state.skinId !== null) {
+        renderer.destroySkin(state.skinId);
         state.skinId = null;
       }
       if (state) releaseStateOutputCanvas(state);
@@ -11092,6 +11684,18 @@ Enjoy!! :D
             text: Scratch.translate("remove max width and height bounds"),
           },
           {
+            opcode: "setWordWrap",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("word wrapping [ENABLED]"),
+            arguments: {
+              ENABLED: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ONOFF",
+                defaultValue: "on",
+              },
+            },
+          },
+          {
             opcode: "setLetterSpacing",
             blockType: Scratch.BlockType.COMMAND,
             text: Scratch.translate("set letter spacing to [SPACE]"),
@@ -11110,6 +11714,20 @@ Enjoy!! :D
               HEIGHT: {
                 type: Scratch.ArgumentType.NUMBER,
                 defaultValue: 1.2,
+              },
+            },
+          },
+          {
+            opcode: "setLineHeightUsesDefaultSize",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "line height dependent on default font size [ENABLED]"
+            ),
+            arguments: {
+              ENABLED: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ONOFF",
+                defaultValue: "off",
               },
             },
           },
@@ -12286,6 +12904,66 @@ Enjoy!! :D
             text: Scratch.translate("Markup Helpers"),
           },
           {
+            opcode: "minLineFontSizeMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("minimum line font size [SIZE]"),
+            arguments: {
+              SIZE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 48,
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "fontMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("font [TEXT] as [FONT]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "different",
+              },
+              FONT: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "FONT",
+                defaultValue: handwritingId,
+              },
+            },
+          },
+          {
+            opcode: "sizeMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("size [TEXT] as [SIZE]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "BIG",
+              },
+              SIZE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 48,
+              },
+            },
+          },
+          {
+            opcode: "styleMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("style [TEXT] as [STYLE]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "important",
+              },
+              STYLE: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "STYLE",
+                defaultValue: "bold",
+              },
+            },
+          },
+          "---",
+          {
             opcode: "colorMarkup",
             blockType: Scratch.BlockType.REPORTER,
             text: Scratch.translate("color [TEXT] as [COLOR]"),
@@ -12325,6 +13003,7 @@ Enjoy!! :D
               },
             },
           },
+          "---",
           {
             opcode: "shadowMarkup",
             blockType: Scratch.BlockType.REPORTER,
@@ -12381,6 +13060,57 @@ Enjoy!! :D
               },
             },
           },
+          {
+            opcode: "blurMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("blur [TEXT] by [INTENSITY] %"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "hazy",
+              },
+              INTENSITY: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 50,
+              },
+            },
+          },
+          {
+            opcode: "effectMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("apply [EFFECT] effect [VALUE] to [TEXT]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "twisted",
+              },
+              EFFECT: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "EFFECT",
+                defaultValue: "whirl",
+              },
+              VALUE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 50,
+              },
+            },
+          },
+          {
+            opcode: "layerMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("layer [TEXT] on layer [LAYER]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "on top",
+              },
+              LAYER: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+            },
+          },
+          "---",
           {
             opcode: "arrangeMarkup",
             blockType: Scratch.BlockType.REPORTER,
@@ -12463,103 +13193,7 @@ Enjoy!! :D
               },
             },
           },
-          {
-            opcode: "styleMarkup",
-            blockType: Scratch.BlockType.REPORTER,
-            text: Scratch.translate("style [TEXT] as [STYLE]"),
-            arguments: {
-              TEXT: {
-                type: Scratch.ArgumentType.STRING,
-                defaultValue: "important",
-              },
-              STYLE: {
-                type: Scratch.ArgumentType.STRING,
-                menu: "STYLE",
-                defaultValue: "bold",
-              },
-            },
-          },
-          {
-            opcode: "sizeMarkup",
-            blockType: Scratch.BlockType.REPORTER,
-            text: Scratch.translate("size [TEXT] as [SIZE]"),
-            arguments: {
-              TEXT: {
-                type: Scratch.ArgumentType.STRING,
-                defaultValue: "BIG",
-              },
-              SIZE: {
-                type: Scratch.ArgumentType.NUMBER,
-                defaultValue: 48,
-              },
-            },
-          },
-          {
-            opcode: "blurMarkup",
-            blockType: Scratch.BlockType.REPORTER,
-            text: Scratch.translate("blur [TEXT] by [INTENSITY] %"),
-            arguments: {
-              TEXT: {
-                type: Scratch.ArgumentType.STRING,
-                defaultValue: "hazy",
-              },
-              INTENSITY: {
-                type: Scratch.ArgumentType.NUMBER,
-                defaultValue: 50,
-              },
-            },
-          },
-          {
-            opcode: "layerMarkup",
-            blockType: Scratch.BlockType.REPORTER,
-            text: Scratch.translate("layer [TEXT] on layer [LAYER]"),
-            arguments: {
-              TEXT: {
-                type: Scratch.ArgumentType.STRING,
-                defaultValue: "on top",
-              },
-              LAYER: {
-                type: Scratch.ArgumentType.NUMBER,
-                defaultValue: 1,
-              },
-            },
-          },
-          {
-            opcode: "effectMarkup",
-            blockType: Scratch.BlockType.REPORTER,
-            text: Scratch.translate("apply [EFFECT] effect [VALUE] to [TEXT]"),
-            arguments: {
-              TEXT: {
-                type: Scratch.ArgumentType.STRING,
-                defaultValue: "twisted",
-              },
-              EFFECT: {
-                type: Scratch.ArgumentType.STRING,
-                menu: "EFFECT",
-                defaultValue: "whirl",
-              },
-              VALUE: {
-                type: Scratch.ArgumentType.NUMBER,
-                defaultValue: 50,
-              },
-            },
-          },
-          {
-            opcode: "fontMarkup",
-            blockType: Scratch.BlockType.REPORTER,
-            text: Scratch.translate("font [TEXT] as [FONT]"),
-            arguments: {
-              TEXT: {
-                type: Scratch.ArgumentType.STRING,
-                defaultValue: "different",
-              },
-              FONT: {
-                type: Scratch.ArgumentType.STRING,
-                menu: "FONT",
-                defaultValue: handwritingId,
-              },
-            },
-          },
+          "---",
           {
             opcode: "tagMarkup",
             blockType: Scratch.BlockType.REPORTER,
@@ -13450,6 +14084,18 @@ Enjoy!! :D
       schedulePaint(util.target, state);
     }
 
+    setWordWrap(args, util) {
+      const state = getState(util.target);
+      const enabled =
+        Scratch.Cast.toString(args.ENABLED).toLowerCase() === "on";
+      if (state.wordWrap === enabled) return;
+      state.wordWrap = enabled;
+      state.shapeKey = null;
+      state.layoutKey = null;
+      state.layout = null;
+      schedulePaint(util.target, state);
+    }
+
     setLetterSpacing(args, util) {
       const state = getState(util.target);
       const letterSpacing = Scratch.Cast.toNumber(args.SPACE);
@@ -13463,6 +14109,18 @@ Enjoy!! :D
       const lineHeight = Math.max(0, Scratch.Cast.toNumber(args.HEIGHT));
       if (state.lineSpacing === lineHeight) return;
       state.lineSpacing = lineHeight;
+      schedulePaint(util.target, state);
+    }
+
+    setLineHeightUsesDefaultSize(args, util) {
+      const state = getState(util.target);
+      const enabled =
+        Scratch.Cast.toString(args.ENABLED).toLowerCase() === "on";
+      if (state.lineHeightUsesDefaultSize === enabled) return;
+      state.lineHeightUsesDefaultSize = enabled;
+      state.shapeKey = null;
+      state.layoutKey = null;
+      state.layout = null;
       schedulePaint(util.target, state);
     }
 
@@ -14733,6 +15391,11 @@ Enjoy!! :D
     waitMarkup(args) {
       const seconds = Math.max(0, Scratch.Cast.toNumber(args.SECONDS));
       return `[wait=${seconds}]`;
+    }
+
+    minLineFontSizeMarkup(args) {
+      const size = Math.max(0, Scratch.Cast.toNumber(args.SIZE));
+      return `[minlinefontsize=${size}]`;
     }
   }
 

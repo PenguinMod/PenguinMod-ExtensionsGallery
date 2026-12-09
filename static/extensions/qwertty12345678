@@ -1,0 +1,220 @@
+/*!
+ * Name: Speach to Text
+ * ID: qwerttySpeachToText
+ * Description: make spoken audio into text using your microphone aka dictation
+ * By: qwertty12345678
+ * License: MIT
+ */
+// my user name is qwertty12345678 btw
+(function (Scratch) {
+  'use strict';
+// some thing i added when i share with friends 
+  if (!Scratch.extensions.unsandboxed) {
+    throw new Error('Speach to Text must run unsandboxed');
+  }
+
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  class SpeechToTextExtension {
+    constructor() {
+      this.recognition = null;
+      this.isRecording = false;
+      this.lastSpeech = '';
+      this.language = 'en-US';
+      this._initRecognition();
+    }
+
+    _canUseMicrophone() {
+      return Boolean(SpeechRecognition && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+    }
+
+    _initRecognition() {
+      if (!SpeechRecognition) {
+        this.recognition = null;
+        return;
+      }
+
+      const rec = new SpeechRecognition();
+      rec.continuous = true;
+      rec.interimResults = true; // Enabled for fast aduio traking n stuff i guess
+      rec.maxAlternatives = 1;   
+      rec.lang = this.language;
+
+      rec.onstart = () => {
+        this.isRecording = true;
+      };
+
+      rec.onresult = (event) => {
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const transcript = event.results[i][0]?.transcript;
+          if (typeof transcript === 'string' && transcript.trim() !== '') {
+            
+            this.lastSpeech = transcript.trim();
+          }
+        }
+      };
+
+      rec.onerror = () => {
+        this.isRecording = false;
+      };
+
+      rec.onend = () => {
+        this.isRecording = false;
+      };
+
+      this.recognition = rec;
+    }
+
+    getInfo() {
+      return {
+        id: 'qwerttySpeachToText',
+        name: 'Speach to Text',
+        color1: '#FF7B47',
+        color2: '#E56635',
+        color3: '#C45124',
+        blocks: [
+          {
+            opcode: 'startRecording',
+            blockType: Scratch.BlockType.COMMAND,
+            text: 'start recording'
+          },
+          {
+            opcode: 'stopRecording',
+            blockType: Scratch.BlockType.COMMAND,
+            text: 'stop recording'
+          },
+          {
+            opcode: 'clearSpeech',
+            blockType: Scratch.BlockType.COMMAND,
+            text: 'clear speech'
+          },
+          {
+            opcode: 'lastRecognizedSpeech',
+            blockType: Scratch.BlockType.REPORTER,
+            text: 'last recognized speech'
+          },
+          {
+            opcode: 'isMicrophoneRecording',
+            blockType: Scratch.BlockType.BOOLEAN,
+            text: 'is microphone recording?'
+          },
+          {
+            opcode: 'canUseMicrophone',
+            blockType: Scratch.BlockType.BOOLEAN,
+            text: 'can use microphone?'
+          },
+          {
+            opcode: 'setSpeechLanguage',
+            blockType: Scratch.BlockType.COMMAND,
+            text: 'set speech language to [LANG]',
+            arguments: {
+              LANG: {
+                type: Scratch.ArgumentType.STRING,
+                menu: 'languages',
+                defaultValue: 'en-US'
+              }
+            }
+          }
+        ],
+        menus: {
+          languages: {
+            acceptReporters: true,
+            //languages cuz well you do kinda need lots for pep around the world, you never know
+            items: [
+              { text: 'English (US)', value: 'en-US' },
+              { text: 'English (UK)', value: 'en-GB' },
+              { text: 'English (Australia)', value: 'en-AU' },
+              { text: 'English (Canada)', value: 'en-CA' },
+              { text: 'English (India)', value: 'en-IN' },
+              { text: 'Spanish (US)', value: 'es-US' },
+              { text: 'Spanish (Spain)', value: 'es-ES' },
+              { text: 'Spanish (Mexico)', value: 'es-MX' },
+              { text: 'French (France)', value: 'fr-FR' },
+              { text: 'French (Canada)', value: 'fr-CA' },
+              { text: 'German', value: 'de-DE' },
+              { text: 'Italian', value: 'it-IT' },
+              { text: 'Portuguese (Brazil)', value: 'pt-BR' },
+              { text: 'Portuguese (Portugal)', value: 'pt-PT' },
+              { text: 'Dutch', value: 'nl-NL' },
+              { text: 'Russian', value: 'ru-RU' },
+              { text: 'Ukrainian', value: 'uk-UA' },
+              { text: 'Polish', value: 'pl-PL' },
+              { text: 'Turkish', value: 'tr-TR' },
+              { text: 'Arabic (Saudi Arabia)', value: 'ar-SA' },
+              { text: 'Hebrew', value: 'he-IL' },
+              { text: 'Hindi', value: 'hi-IN' },
+              { text: 'Chinese (Mandarin, Simplified)', value: 'zh-CN' },
+              { text: 'Chinese (Mandarin, Traditional)', value: 'zh-TW' },
+              { text: 'Chinese (Cantonese)', value: 'zh-HK' },
+              { text: 'Japanese', value: 'ja-JP' },
+              { text: 'Korean', value: 'ko-KR' },
+              { text: 'Vietnamese', value: 'vi-VN' },
+              { text: 'Thai', value: 'th-TH' },
+              { text: 'Indonesian', value: 'id-ID' },
+              { text: 'Swedish', value: 'sv-SE' },
+              { text: 'Norwegian', value: 'no-NO' },
+              { text: 'Danish', value: 'da-DK' },
+              { text: 'Finnish', value: 'fi-FI' }
+            ]
+          }
+        }
+      };
+    }
+
+    startRecording() {
+      if (!this.recognition) {
+        this._initRecognition();
+      }
+      if (!this.recognition || this.isRecording) return;
+      this.recognition.lang = this.language;
+      try {
+        this.recognition.start();
+      } catch (_err) {
+        // Ignore if already started
+      }
+    }
+
+    stopRecording() {
+      if (!this.recognition || !this.isRecording) return;
+      try {
+        this.recognition.stop();
+      } catch (_err) {
+        // Ignore stop errors
+      }
+      this.isRecording = false;
+    }
+
+    clearSpeech() {
+      this.lastSpeech = '';
+    }
+
+    lastRecognizedSpeech() {
+      return String(this.lastSpeech || '');
+    }
+
+    isMicrophoneRecording() {
+      return Boolean(this.isRecording);
+    }
+
+    canUseMicrophone() {
+      return this._canUseMicrophone();
+    }
+
+    setSpeechLanguage(args) {
+      const nextLang = typeof args.LANG === 'string' && args.LANG.trim() ? args.LANG.trim() : 'en-US';
+      this.language = nextLang;
+      if (this.recognition) {
+        this.recognition.lang = this.language;
+        if (this.isRecording) {
+          try {
+            this.recognition.stop();
+          } catch (_err) {
+            // Ignore
+          }
+        }
+      }
+    }
+  }
+
+  Scratch.extensions.register(new SpeechToTextExtension());
+})(Scratch);

@@ -649,6 +649,8 @@ export default [
         banner: "n0li/ASCIIfy.png",
         creator: "n0li",
         isGitHub: false,
+    },
+    {
         name: "WebAssembly",
         description: "A way to interface with Javascript's WebAssembly API from PenguinMod! Javascript V2 extension heavily recommended.",
         code: "AndrewGaming587/agWASM.js",

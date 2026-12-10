@@ -643,6 +643,14 @@ export default [
         isGitHub: true,
     },
     {
+        name: "ASCIIfy",
+        description: "Convert letters, numbers, special characters and emoji from and to Unicode IDs.",
+        code: "n0li/ASCIIfy.js",
+        banner: "n0li/ASCIIfy.png",
+        creator: "n0li",
+        isGitHub: false,
+    },
+    {
         name: "WebAssembly",
         description: "A way to interface with Javascript's WebAssembly API from PenguinMod! Javascript V2 extension heavily recommended.",
         code: "AndrewGaming587/agWASM.js",

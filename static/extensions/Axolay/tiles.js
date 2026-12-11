@@ -211,7 +211,7 @@
                 },
                 THUMB: {
                   type: Scratch.ArgumentType.STRING,
-                  defaultValue: 'https://greedyallay.github.io/extensions/resources/dango.png'
+                  defaultValue: 'https://extensions.penguinmod.com/static/images/axolay/placeholder.png' //same story
                 },
                 ID: {
                   type: Scratch.ArgumentType.STRING,
@@ -618,7 +618,7 @@
         const options = document.createElement('div')
 
         if(THUMB == '') {
-          thumb.src = 'https://greedyallay.github.io/extensions/resources/IMG_5205.jpg'
+          thumb.src = 'https://extensions.penguinmod.com/static/images/axolay/placeholder.png' //for some reason doesn't work,
               } else {
           thumb.src = THUMB
         }
@@ -753,7 +753,7 @@
       }
 
       debug() {
-        return [buttons.get("clickedButtons"), buttons.get("heldButtons"), buttons.get("hoveredButtons")]
+        return JSON.stringify(buttons.get("clickedButtons"), buttons.get("heldButtons"), buttons.get("hoveredButtons"))
       }
       
       addTitle({NAME}) {

@@ -646,9 +646,9 @@ export default [
     {
         name: "Tiles",
         description: "Create your dream gallery using HTML",
-        code: "Axolay/tiles.js",
-        banner: "Axolay/tiles.png",
-        creatorAlias: "Axolay",
+        code: "axolay/tiles.js",
+        banner: "axolay/tiles.png",
+        creatorAlias: "axolay",
         creator: "greedyallay",
         isGitHub: true,
         tags: ["new", "graphics"]

@@ -10,11 +10,18 @@
   class RuffleExtension {
     constructor() {
       this.player = null;
+      this.overlayAdded = false;
       this.ruffleLoaded = false;
       this.swfName = '';
       this.fileType = '';
       this.isPaused = false;
+      this.externalHandlers = {};
       this.loadRuffle();
+
+      // Limpia el reproductor automáticamente cuando presionan el botón rojo de Stop
+      Scratch.vm.runtime.on('PROJECT_STOP_ALL', () => {
+        this.removeSWF();
+      });
     }
 
     loadRuffle() {
@@ -25,7 +32,8 @@
       const base = 'https://penguinmod.com';
       window.RufflePlayer ??= {};
       window.RufflePlayer.config = {
-        publicPath: base
+        publicPath: base,
+        allowScriptAccess: true
       };
       const script = document.createElement('script');
       script.src = base + '/ruffle.js';
@@ -91,6 +99,21 @@
             text: 'remove Ruffle player and screen'
           },
           {
+            opcode: 'callExternal',
+            blockType: Scratch.BlockType.REPORTER,
+            text: 'call external function [FUNC] with args [ARGS]',
+            arguments: {
+              FUNC: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: 'myFunction'
+              },
+              ARGS: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: '[]'
+              }
+            }
+          },
+          {
             opcode: 'getSWFName',
             blockType: Scratch.BlockType.REPORTER,
             text: 'loaded SWF name'
@@ -144,7 +167,6 @@
           extractedName = url.pathname.split('/').pop() || urlStr;
         }
       } catch (e) {
-        // Fallback for relative or invalid URLs
         const cleanUrl = urlStr.split('?')[0].split('#')[0];
         extractedName = cleanUrl.split('/').pop() || urlStr;
       }
@@ -160,23 +182,20 @@
       if (!this.player) {
         const ruffle = window.RufflePlayer.newest();
         this.player = ruffle.createPlayer();
-
-        const canvas = Scratch.vm.renderer.canvas;
-        const stage = canvas.parentElement;
-
-        this.player.style.position = 'absolute';
-        this.player.style.top = '0';
-        this.player.style.left = '0';
         this.player.style.width = '100%';
         this.player.style.height = '100%';
-        this.player.style.zIndex = '100';
-
-        stage.appendChild(this.player);
       }
 
-      this.player.style.display = 'block';
+      if (!this.overlayAdded) {
+        Scratch.vm.runtime.renderer.addOverlay(this.player);
+        this.overlayAdded = true;
+      }
 
-      this.player.load(source).then(() => {
+      const loadOptions = typeof source === 'string'
+        ? { url: source, allowScriptAccess: true }
+        : { ...source, allowScriptAccess: true };
+
+      this.player.load(loadOptions).then(() => {
         this.isPaused = false;
         Scratch.vm.runtime.startHats('mateostudiosruffle_whenSWFLoaded');
       });
@@ -208,8 +227,34 @@
       this.isPaused = false;
       if (this.player) {
         this.player.pause();
-        this.player.style.display = 'none';
+        if (this.overlayAdded) {
+          Scratch.vm.runtime.renderer.removeOverlay(this.player);
+          this.overlayAdded = false;
+        }
+        this.player = null;
       }
+    }
+
+    callExternal(args) {
+      if (!this.player) return '';
+      const funcName = String(args.FUNC || '').trim();
+      if (!funcName) return '';
+      let parsedArgs = [];
+      try {
+        const raw = JSON.parse(String(args.ARGS || '[]'));
+        parsedArgs = Array.isArray(raw) ? raw : [raw];
+      } catch (e) {
+        parsedArgs = args.ARGS ? [String(args.ARGS)] : [];
+      }
+      try {
+        if (typeof this.player[funcName] === 'function') {
+          const res = this.player[funcName](...parsedArgs);
+          return res !== undefined ? String(res) : '';
+        }
+      } catch (e) {
+        console.warn('Ruffle ExternalInterface call failed:', e);
+      }
+      return '';
     }
 
     getSWFName() {

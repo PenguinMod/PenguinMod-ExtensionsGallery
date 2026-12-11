@@ -4,5333 +4,7563 @@ Iris Text by Gen1x - 2026
 Code inspiration:
 - Animated Text (PenguinMod version)
 - Tween Extension by JeremyGamer13
-
 Special thanks to SharkPool for helping me find bugs!
+Supports both PenguinMod (fully) and NitroBolt (mostly)
+
+ElectricFuzzball was here.
+- Added Newline and tab crap, as well as escaping with double backslashes
 
 Enjoy!! :D
 */
 
-(function(Scratch) {
-    'use strict';
+(function (Scratch) {
+  "use strict";
 
-    if (!Scratch.extensions.unsandboxed) {
-        throw new Error('Iris Text must run unsandboxed!');
-    }
+  if (!Scratch.extensions.unsandboxed) {
+    throw new Error("Iris Text must run unsandboxed!");
+  }
 
-    const vm = Scratch.vm;
-    const runtime = vm.runtime;
+  const vm = Scratch.vm;
+  const runtime = vm.runtime;
+  const renderer = runtime.renderer;
 
-    let rendererMaxTextureSize = 0;
-    let rendererMaxTextureGl = null;
+  let rendererMaxTextureSize = 0;
+  let rendererMaxTextureGl = null;
 
-    function refreshRendererMaxTextureSize() {
-        const gl = runtime.renderer && runtime.renderer.gl;
-        if (!gl || gl === rendererMaxTextureGl || gl.isContextLost()) return rendererMaxTextureSize;
-        rendererMaxTextureGl = gl;
-        rendererMaxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 0;
-        return rendererMaxTextureSize;
-    }
+  function refreshRendererMaxTextureSize() {
+    const gl = renderer.gl;
+    if (!gl || gl === rendererMaxTextureGl || gl.isContextLost())
+      return rendererMaxTextureSize;
+    rendererMaxTextureGl = gl;
+    rendererMaxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 0;
+    return rendererMaxTextureSize;
+  }
 
-    refreshRendererMaxTextureSize();
+  refreshRendererMaxTextureSize();
 
-    const stateKey = 'irisText';
-    const defaultText = 'Hello world!';
-    let globalImageDictionary = {};
-    const imageCharacterCache = new Map();
-    const imageCharacterTokens = new Map();
-    const imageTokenRegistry = new Map();
-    const globalImageSizes = new Map();
-    let globalDefaultImageSize = 100;
-    let globalImageSmoothing = true;
-    const imageSizeMin = 1;
-    const imageSizeMax = 1000;
-    const imageMarkupRe = /(\\*)\{(?:([^{}]+)\})?/g;
+  const stateKey = "irisText";
+  const defaultText = "Hello world!";
+  let globalImageDictionary = {};
+  const imageCharacterCache = new Map();
+  const imageCharacterTokens = new Map();
+  const imageTokenRegistry = new Map();
+  const globalImageSizes = new Map();
+  let globalDefaultImageSize = 100;
+  let globalImageSmoothing = true;
+  const imageSizeMin = 1;
+  const imageSizeMax = 1000;
+  const imageMarkupRe = /(\\*)\{(?:([^{}]+)\})?/g;
 
-    function imageReferenceParts(value) {
-        const separator = value.indexOf(':');
-        if (separator < 1 || separator === value.length - 1) return null;
-        return { targetName: value.slice(0, separator).trim(), costumeName: value.slice(separator + 1).trim() };
-    }
-
-    function requestImageCharacter(reference) {
-        let entry = imageCharacterCache.get(reference);
-        if (entry) return entry;
-        entry = { canvas: null, width: 1, height: 1, pending: true, shapes: new Map() };
-        imageCharacterCache.set(reference, entry);
-        const parts = imageReferenceParts(reference);
-        const costume = parts && findCostumeByRef(parts.targetName, parts.costumeName);
-        if (!costume) {
-            entry.pending = false;
-            return entry;
-        }
-        const fromSkin = rasterizeCostumeFromSkin(costume, parts.targetName, globalImageSmoothing);
-        if (fromSkin && costume.dataFormat !== 'svg') {
-            Object.assign(entry, fromSkin);
-            entry.pending = false;
-            return entry;
-        }
-        rasterizeCostumeToCanvas(costume, parts.targetName, globalImageSmoothing).then(result => {
-            entry.pending = false;
-            if (result) Object.assign(entry, result);
-            entry.shapes.clear();
-            for (const target of runtime.targets || []) {
-                const state = target.getCustomState(stateKey);
-                if (state && state.visible && state.rawText.indexOf('{') !== -1) {
-                    state.shapeKey = null;
-                    state.layout = null;
-                    schedulePaint(target, state);
-                }
-            }
-        });
-        return entry;
-    }
-
-    function clampImagePercent(value) {
-        if (Number.isNaN(value)) return 100;
-        return Math.min(imageSizeMax, Math.max(imageSizeMin, value));
-    }
-
-    function parseImageSizeInput(value) {
-        const text = Scratch.Cast.toString(value).trim().replace(/%$/, '').trim();
-        if (!text || text.toLowerCase() === 'default') return null;
-        const number = Number(text);
-        return Number.isNaN(number) ? null : Math.round(clampImagePercent(number));
-    }
-
-    function parseImageMarkupContent(content) {
-        if (Object.prototype.hasOwnProperty.call(globalImageDictionary, content)) return { name: content, size: null };
-        const separator = content.lastIndexOf('=');
-        if (separator < 1) return null;
-        const name = content.slice(0, separator);
-        if (!Object.prototype.hasOwnProperty.call(globalImageDictionary, name)) return null;
-        return { name, size: parseImageSizeInput(content.slice(separator + 1)) };
-    }
-
-    function imageTokenForMarkup(name, size) {
-        if (!Object.prototype.hasOwnProperty.call(globalImageDictionary, name)) return null;
-        const key = size === null ? name : name + '\u0000' + size;
-        let token = imageTokenRegistry.get(key);
-        if (token === undefined) {
-            if (imageTokenRegistry.size >= 6400) return null;
-            token = String.fromCharCode(0xE000 + imageTokenRegistry.size);
-            imageTokenRegistry.set(key, token);
-        }
-        imageCharacterTokens.set(token, { name, reference: globalImageDictionary[name], size });
-        requestImageCharacter(globalImageDictionary[name]);
-        return token;
-    }
-
-    function imageScaledSize(size, info) {
-        let percent = info.size;
-        if (percent === null) percent = globalImageSizes.has(info.name) ? globalImageSizes.get(info.name) : globalDefaultImageSize;
-        return percent === 100 ? size : size * percent / 100;
-    }
-
-    function refreshImageTexts() {
-        for (const target of runtime.targets || []) {
-            const state = target.getCustomState(stateKey);
-            if (!state || !state.visible) continue;
-            if (state.rawText.indexOf('{') === -1 && !(state.typingFullRaw && state.typingFullRaw.indexOf('{') !== -1)) continue;
-            state.shapeKey = null;
-            state.layout = null;
-            schedulePaint(target, state);
-        }
-    }
-
-    function refreshImageCharacterCache() {
-        for (const reference of new Set(Object.values(globalImageDictionary))) {
-            imageCharacterCache.delete(reference);
-            requestImageCharacter(reference);
-        }
-        refreshImageTexts();
-    }
-
-    function prepareImageMarkup(text) {
-        if (text.indexOf('{') === -1) return text;
-        return text.replace(imageMarkupRe, (whole, backslashes, content) => {
-            const kept = '\\'.repeat(Math.floor(backslashes.length / 2));
-            const markup = whole.slice(backslashes.length);
-            if (backslashes.length % 2 === 1 || content === undefined) return kept + markup;
-            const parsed = parseImageMarkupContent(content);
-            const token = parsed && imageTokenForMarkup(parsed.name, parsed.size);
-            return token ? kept + token : kept + markup;
-        });
-    }
-
-    const perf = {
-        enabled: false,
-        stats: new Map()
+  function imageReferenceParts(value) {
+    const separator = value.indexOf(":");
+    if (separator < 1 || separator === value.length - 1) return null;
+    return {
+      targetName: value.slice(0, separator).trim(),
+      costumeName: value.slice(separator + 1).trim(),
     };
+  }
 
-    function perfStart() {
-        return perf.enabled ? performance.now() : 0;
-    }
-
-    function perfRecord(name, elapsed) {
-        if (!perf.enabled) return;
-        let entry = perf.stats.get(name);
-        if (!entry) {
-            entry = {
-                count: 0,
-                total: 0,
-                max: 0
-            };
-            perf.stats.set(name, entry);
-        }
-        entry.count++;
-        entry.total += elapsed;
-        if (elapsed > entry.max) entry.max = elapsed;
-    }
-
-    function perfEnd(name, startTime) {
-        if (!startTime) return;
-        perfRecord(name, performance.now() - startTime);
-    }
-
-    function perfReport() {
-        const report = {};
-        for (const [name, entry] of perf.stats) {
-            report[name] = {
-                count: entry.count,
-                totalMs: +entry.total.toFixed(2),
-                avgMs: +(entry.total / entry.count).toFixed(3),
-                maxMs: +entry.max.toFixed(2)
-            };
-        }
-        return report;
-    }
-
-    function runWhenIdle(callback, timeout) {
-        if (typeof requestIdleCallback === 'function') {
-            requestIdleCallback(callback, {
-                timeout
-            });
-        } else {
-            setTimeout(callback, 60);
-        }
-    }
-
-    const blockIconURI = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAAAGYktHRAD/AP8A/6C9p5MAAAAHdElNRQfqCAwUATlcnNTYAAAXWElEQVR42tWbeZBd1X3nP+fc/d33ul9v6tYugTYkIpAsEAbMADY4rkkFFw4zIYPjZVI2YyfUxKmamsnsnsQwA3YywDhVTsoeZ/EyKTvBnomNGAzGIIODoBEIEGq1ltbS3a+7X/db73rO/HHfk7pb3eoWECfzq3ol9X33vnu+3/M7v/M7v/M9gnfJbn7s5YUudwGbgV3A1cBWYC3QA/iA1bovBurAJDACHAYGgZeBI0B5/g8/fceud6Xd4p08fOv3DqC0XAj0NcBtwA3AptY189xLxYWv1VrPv5S0gA8BzwFPAH87nwwpFD/65ff8/AlYoMc3AXe2PjsBD0BKiZQSwzCQhoGUEiFE9mmDbxGglUIpRZqmpEqh0nQ2MU3gIPDd1mdo9svfrkdcMgELAL8c+CRwN7CxDdq0LCzLyoC3QF+Kaa1RaUqSpsRxTJokKKXaXx8Dvgl8FTj6Toi4pFbNA18Efh34TbJxjmma2I6DZVlIKS/lp5e0NE2Jo4goikjTtH35CPAo8KfA9NshYVkE3PLYS+i5t+4F/hNwOyBN08RxXSzLuuSevlRTShFFEVEYtolQwL5We15o3ye14kcfXjo2LNnaeb1uAZ8A/gOwWkqJ67rYjvN3DnwhIsIgIAzDdpw4DXwe+BrZrAIs7Q0XbfU88J3Avydzece2bVzPwzCMnyvw+RbHMUGzSZIkACHZkPgvwMxySFiUgHng+4AvAfcIIXBdF8d1f+69vpgppWg2m0Rh2L7058DngNJSJCyIYN6Y7wP+B3CXlBLP87Ad5x01WC9y/Z3QqbUmCALCIGgPib8EPtsmQaB56o7dFzxnLvhj55vSSdbzd0kpyfk+lmVxqaYBCRhSYhoS0zAwpDjnQUppUqVIUkWiFKlS6EskRAiB53kIIQiaTbTWd5ENid8EZvQiv3bB1VmubwH3A7/zdsC3QdumSc6xyTkWjmViSokU4oLho7Um1ZokTQmihHoY0Yxi4vNT3rItCAKajUb7zy8C/4ZWYJw/FOa0Yt64/xTwsBDCyfk+tm1fUm/kbIvOnIfv2JiGRLC46y/UIA1ESUo1CKk0mgRxckkkNBsNgiCAzAvuA77S/m42CeYiz+8lm+oc13UvCbxrmXTnfQqegyHEOdDLAT//Pts06Mnn6PRcZhpNyvXmsj3C9bx2zuC0sLzCrDxhPuGze79Ilmb+om3b5Hx/WdFeCEHR9+jJ57ANY9mAL8WCOKFUqVELwmXdr9KUWq3WTph+SJauT8N5L5CQrepm2a8Dt0spcVtBZSkzpWSgs0B/ZwFrKfB69kfM+1z8PZ5lsqqrk5788jpFGsZsDLe3sDEbswnMXtJeThY1peu6y0pyTEMyUOyg4C4wNWoAgVbZRyUaFStUqkijGJ2m6Fa4FwJM18WwDKQpESYIoRGyxVaLH0MK+jrzGIZgolJH6YuzZts2cRwThaFsYfs/wNE25vkx4JPA5vaiZikz5ALgNWgtUbEgacY0pqapj40zM3KMmTPHqY2OEDfqhNUp0jhEpylCSBDg967CLfaS6+mnuG4T+YFV+L195Pq6sXImwlAZKQJ68j5oKFXrC9US5pjruiRxjFJqcwvjv21/J2aN/U1ki4qNfj6/ZOATQjDQWaDoey3QAhVLwkqT8rHjTBw+xJnB5ygPH6JeOk1UK6OSGCUE2jDBMKD9b5IgkhiRppDGCCExbBfL7yTX3U/fFXtYtetGVuy4is61q7ByBtLUaBTjlRpTtQZL2axZ4RjZcBia7wF3AhtN01zWfN/le3TmPLQSpKGgcqrEqZ89y8mf7mP0tecJp0ukUYC2bXR3P2rr1aiuFaj1W1H5Tsh3gGGiTQuUQoRNRH0GOXYKefYkxtnjJKUzNIfOMjk0yJHH/4L8yg2suupGLrv5l+m/6ipy3T49uTxBqGkEEYi0FdUWGAqOQxRFKKU2trD+t9ke0AX8ANib832cJdzftUzWdHUhU4vpk6Mce/pxjuz7FhNDB0nCJn6hQLRqI8G6rSTrt6LXb0V39oDng2VnAc9s9bwh6fJsmomiqQXEETSq0Kgjj7+B+eoLmMOvISfHoFkHIXA6ull51U1s//An6Nt6JRMjxxgdO0Nx5y8g/cXrEI16nTBbL7wAfAgotz3gGmCnlHLJ3hcIutwC4UTIsaf/hkN/9SdMvHWAJI5Yu24d//hDt+Nf8z7+sF4kyhXBzYPjstKzuabXY1PB4mAl5fmqohZrul2DDw24vDwdc6iaIJRCxCF5S1Jbv5no6huJS2eQp45i/uxJnMMvEVSmOP6Tv2bs0PN0rLyMZnmMdR/8GGLnLtCKbHZvzSxoEAoEWLZNFEVorXe2MO9rE3Ab4JlLVHK0Bk+41A6f5OA3vszxnzxG1KhS7OrmV+76KJ/6jU/grN/Ex/afoOoYyEIXOcfhV/ot/uUai205iS2hnmq+N5Hy745FuK5FpyXpdi1oglSKXb0e6zyDfSWfWr6I7ugm7e4nvWwHG+pnuXLwCfb/6CmmJ87QmDqLm+/GL3QhYoEOLFQQEk3PEE6O4a5YgbumB4TGNE2klKRp6rUw7zNb7n8DcPHe1wIRGky98iJvfP0BJo4exLJtbr7lZn7rvs/y/vffgmFZfGb/MfaXmrByA45rc+96h99dKekyz8/beUPwa/0mUsDXJgWJgg4TZJqyJmeyu8OkFCmiRGW9WOgCywHXY6S/n9/5pVu492OH+PIffYWnnv4xYX2Gwf/5H+k7+BxmoZP6mWEaZ4/hr9rElk/+q5Y3aIQQmJbVToxuALpMsnrepnbldkFTAt0UlJ59mqG/eJDq6DG6e3r4zGc+zac+9c/p6ekB4JnxGn95fAr8IhgmpoDbC8wBP9vu6DUZBd4MICcFK2zJnmL23FioEGjWOIJ1eYuZ1OF1w6QxPsIfn6jyww+8n69fdy3f/Ob/4tFH/4hjx45z6sffBjRucRV9uz7Emtt+FadnAFVL0CpB+iamadLKIzcBm40Nd9/7S8BHDMOQCxY5NOim5OwTP+StP/sCjcnTbN++nQcffICPf/yj+L4PQKo1v/d6if1nK5DvBDfHClPz26ttuq2FCbAEDNeavDQd4hgGmztseh2BEDAVaTYXLPb0OKxyDaopjAQa3agyPlNja9Fj70CR9+zZzU3/6H3MVCocHRomSVPc4gCmm2dm6AATL/+E0Wf+hrhcoWPzdoSdVZG01g7wskm2Y2MahrEgeGKTqQMvcvRbXySYHmfvddfx0EMPsGvXVXNuHalHPH2qDLk8VkcRwxCkQtC4SI6igR+9MMhfDQ7TXexgx44r2HL5RhzTYEeHgQBSDW9UU16cjlEIyHeRNOo8fnqaezZ2YQrBjh3beeSRP2Dv3mv54hf/kFMjh6mPHkEgMLwCxa17KO7YjXQMtNRIKVFKmcDVJtl2FXIh91cGtSMnGPrGQwTTY9z6/lt58MH72bp1ywW3vlhuMhKk0DNAr+9xXdEErZlQi+fsk42AwVNjpLUapWqFH4+corR7Fze89xosw6Aca16cjjnZTMEw8QyDQBTRQZ39pTpDtZhthSxh832fT3/6N7jiim3c/4X/ynPP7Se/7hfY8qv/mo4d2zCLDsgUgZgd6LdKsr26C6O/kkRjNYa//SjTwwe58cYbePjhLy0IHuDNSkisBdgupTDhSD3BkILn6oKx5EI30MBXXzrCwZFx2qsgnaa8fuAAg6+/RS2B001FwYAP9jvc2W9yR7/Jmg4H/AJng5Sh2oWrwptuupE//bOv8bGPf5S0WqJ29ijB+Cj1Y6cIz5ZBzSFgrQn0iPkVGg2qCSPf/wajP3ucPXvew4MPPcCGDesX7c3RIM1WNCol0RavVRJONBVTsQkY/GKnZoOlIYoYma7zndeGeWT/IeJUgVKgsnW+jmLeeu0QGzZtZnPexDWyoRBqONFUVJOsgUmSUGrGC7alr6+XL3zh91g5MMDDjz7I8e95+Ks3s+nX7sMZ6J6Ntcck26WdS4AyqA0Nc/rH32Hj+rXc/8Dvc+WVOxYFH2vN6XoIqaJoCrZ1WUgJzUQTKTgawNcTwczYKIPP7udsucJEI+RcOUIpkEZGgtYE9ToyCfHzJpUY3qymDDcSxiKd1SuTBK0U1TBetE2FQp777vssh159hZ8OldnwT36bju2bQSqEPIfVN2ltUZ+7pEE1Uk49/i2MoMzn/vP9XH/9dSxlQmtwPITt0GNBlyXQSPKmwGmFlxP1mFdHy1m21nZDTfb/9r6faaGkQaqzvxUQao1vCDbmJKVE0Cx0kpRL1OOLV4fyhQLX7r2W042/xc+5rYbOQWtdWBLTkmCsxNShn/JP77qTe+65e0nwhhB0mNmivhzE/GCkiWVZOLbJJt9kT9HEMaCY8zBclzQMs95WKhs2hpGRIAQohd/Zge+6pAo8Cdd2ZblBrOBoQ/NMLSUBOtylS3XrN2zAqH2f8KmvIPK/hbl+xZzvTbJqqX0uTKUG1cOv0uOkXH/9e5e1MpRAr+9AWIEwxLRM1vgWWwoW/Y7AAJIUVvZ1s2btak68eTgD267v2U5GiBBgO2y7YgsdnoXQUIo0B6ZThIAwUdSihLA8gSM1G3Lmkm0rFotZglefgiignRW2LDaButba1lqDFqhqhHnqVVau6MLL5ZZ8Qdu2d7oInWKIlOtXdrG9YGAAsYZAgUFW5Nx19U4mz45SK5eznp8TexSrN2/kyi2XIwClod8WbM5JXpqOmYhUtloMA3pci00d7kXbpJKEk8eOo1SKObAN2dMPQs0uoNRNMllKl1YKYkly+ADO5GFSQ1Kv15ZNwDU9Pv0FjzEhGY0FqqaoJ5rpRJMoxc3dFiSC3p4ebrrtAwy+9DLjp0+TRBFohZvPs3HrVnZftQPHskhSKIWKRgprXEmu22JfKaSRSJAGO7ss1vqLD4Gg0eS5p55i8MABZNdarOvuQHS6INLZZbRJk0yTs0kphVaKdPglCKuAoDReImw0MSwTc4mhsDlvc/0Kn+9WFEeamsP1FITEFZo9BQPXEGidZXZr+vsY+OAHGC9PM1OrY5uS3s4OCvk8lhTZpCBgOlY8OxnTaWXPBkEESQw64YNr+sgZC69ca5UKzzzxJG8ceo24cw3OzvdhblyHMLMhp86X1keMDXffex2wR0oDy3LQsURXy5AmVMtlahMTHH/rLcZOnSZNEnK+vyAZphD4huSxo6NESITtYku4qdvkirykmmhKkcY3BZYE1xR0+R4rujrp6cjqipYUhAoqqcaRgg5LMpnAyVpMLW257tQYmx3N569eTbd9YfY6MznFvu//b4aHhmgW13Ny062ka/oRjmoNfz17//Bxk0yNlaQqNTFTrJ27MDZsQ01NMNOo8qyUdE+W6B55g1cGB+kfGGDn7t1cvnUrbs6b8/JbVvjc1uvy2FgJ7eVZ6dn0mfD8VMxwI6XDNljpSoSAmViTMwRSwGSo0Wh6bEmQap6eiFjjSHZ2WlzdYVKOUiabCYQBNKr8syvWcnn+QvcfO32GZ598kpMnTjKZX8/wqmtpdvtIK52Vcqi21CYBBo0Nd99rAHeitW/bFtIWyJyF0VNErOin0d1LubiWsrsSlERNneHM8WFGT51Gpyn5jgJWq4BqS8FlBYcnzsww0whJpcFwJBiup4QK9nZbrLAFg9WU58sxq1wD3xQ8X054fSZibc7EloKhasLhRko1yUgJU02pPA2VSd43UOCB3aspmOfdX6Upr79ykP/7gx8wXpqgVLiMoXXXEvXkkJaaswEYxzFxFNGKfV8yNtx9b4OsPrbWMAxM02xVlDRCKoSpsyWk71POryb1VuCmEc2J05wcHubMyRFQipzvYzsOq3MWHY7JkyfGqdWbNL1OAAqWZE+nyZlA8+xUTJhqVrkGSsGhasxEIuh3DQYcwdlmwkQzYSrWDNcTJksl1MQom3OCR65bz/ZZ0b9SLvP8Mz/hhWefo9KMOdWzkxPrdpMUHcQ88ADheWnNQeARY8Pd9wbANuB6hFi4HC5AGBptQ1joRq/YQmr4yEaZ6uQox48e5ehbQ5CmeF6OPQNFiq7F/vEqYaIgaOBKUKbN4ExMI05QStNjGwgEb1YjEiGoJ5oVjsFkAuPNBLRGBU3UxFm2dHl8+b0buHlFPuvJMOTNV1/jqR/uY3joCA2zg2P9ezizdhuqQyLMCxdgSimC8+P/28D32lXh24G/FlJ6hUJhyR2hXr9Ap5FDj0/hnXyV/OQQRmMSyzQodnWzcvUqVm/cyNNxjoeOTHO8kWQlrWIf+B2twiWsK7j0eQYvV9IsMscJedciSVKCRgNq0xA1uaHH4b/vXc97ujzCRpMzJ0/y6uAgJ44dI0ig1ruFE33bme4oIF0FcuEiRBRF1Gs1yDSHHwb2XVAW9zwP1/MuSoBlGKzpLmJLi7ihYbKMN/I63vhbeHEFFQdYlkXez3PKyjOocpywOhh1O5nu6CdGkhgm2iuAZWUJkVZQmYEkypKd+gwrRMxHNvbwL9bn8RsznDl1mpMnTjA9OUmiJUF+gJlVV1HqWcWEDsBIF1dVaE2tXm+P/wvK4mUy9eXeKIqwHeei1eE4TSlVa6zq6sQpCFSum6D3BprTO7FKZ/DG38KpnCGu1ihS4VYhCBHUhMXUWYfIzlEzbKpeEZ3roGZ7EIdQm8FBY8cBbhKy3VVsOvImz/1simazmeURpkvUfTmNgW1EfauJfJtKY/rccnoxS9KUJD63evxuCzMLbo15uRyue/E0E7L9ub7OfEa6BqUEaQyqniAqFazyGE5lDKM2gWhMIcMqlk7xbKuVj2fClaiVmCilssqtYaCUJlIKwy2QmB6h10VQGCDqWYPu7ccoWGhDMTozQy1ceru8XqsRZb0/Z2tMwBxtwO8Dv2sYBvlCYUm1pxCCvg4/26ic623ZbnAMKtboMIFmgKzPIMMAIwkxkxCiJsQhQivaIlhhOQjbJTVsYstF+50oL4/2XIRrYthgGJoUzdhMlZlGc0nwcRxTr9Xawe8LtDZHn75j1wW7w18F7krTdHMYBEsuhrTWTFTqoKE7nztXVBGtWUMagAM6b4IqoHQBrQSJ1sSqFQuVPq8LEIDMqsJIEFIgpcaQ2VY5IvOYRCnGZmrLAj8v8zvSwnjOTMgk56398qNkQsM/CMNQtgXPFzOlNaVqnUQpegs+ppRzdQ6i5WaGJptbFojQswmY8/3cewUQJAnjM8tXiYRhSJyNfdXCdrSN+dwrYWGJjGma+Pn8soXPOcemr+CTc5avKVqOiRbRlWbIRLVOlCxPMJUkCfVarZ36LiiRWUwlthf4DrDadhxyudyyJCmaTC7TmXMp+h6OaS5bHbYocKAZxZRrDapBuKQYom1KKeq1WltCexr4CC2R1HJUYi+QCY8fjsLQaStEl9PgVCmmag2qzZCC51BwHVzbyrSBs4ha7Pn294lSNKOYSiOgHkYkSi1bOKm1ptFozNYPf54FFGKz33nOFhJKCiFwPW9ZU+OchpDVCx3LJGfbuLaJbRoYbbFk6/UajVJZ4SRMEppRTDOKiZKseHEpitE2+Fm64eULJRcgoZMscNzzdkloE9F+mSEFUkhkWyqrzxOQKoXS+pJlshcB/+e0pLILgYdFhoDUCiUkrQc/Bzha67uajQZaqWXL5xZiOVWalBTSecF/qV5ZwpRSNBqNdqoLmVj6c23wYpGBd8lyecikZ57nLbyf+PdgSZLQPD/m4Z3K5RchYc6BCaMlQrwUGe27bVprwjAkDIL2VPfuHZhYhIQ5R2aEEFi2zXJFle+mxXFMEASzFzjv/pGZti11aEpKiW3b2I7zd0qE1po0TQmDoC1ygEUOTS12QOJtEdC2pY7NtVVmlm1jmua7dqRGKUWSJERRRHIeOPy8js1dhARY4OCkEALZqi+apnnJhydnH5pMkoQkSWbX8uHv6+DkEkQseHQWzh+fbX/EfDK0zkC3gLdL1/PS3n8YR2dn29s9PL1M+4d9eHq+/f96fP7/AVA/+mtM7QhMAAAAJXRFWHRkYXRlOmNyZWF0ZQAyMDI2LTA4LTEyVDIwOjAxOjQ1KzAwOjAwrxRBGQAAACV0RVh0ZGF0ZTptb2RpZnkAMjAyNi0wOC0xMlQyMDowMTo0NSswMDowMN5J+aUAAAAodEVYdGRhdGU6dGltZXN0YW1wADIwMjYtMDgtMTJUMjA6MDE6NTcrMDA6MDDSacnNAAAAAElFTkSuQmCC';
-
-    const colorPrimary = '#17B9C7';
-    const colorSecondary = '#149DA9';
-    const colorTertiary = '#0F808A';
-
-    const wipeDirectionBottomUp = 'bottom-up';
-    const wipeDirectionLeftRight = 'left-right';
-    const wipeDirectionUpDown = 'up-down';
-    const wipeDirectionRightLeft = 'right-left';
-
-    const maskTilingDefault = 'repeat';
-    const maskTilingModes = {
-        'repeat': [0, 0],
-        'mirror': [1, 1],
-        'stretch edges': [2, 2],
-        'none': [3, 3],
-        'repeat horizontally only': [0, 3],
-        'repeat vertically only': [3, 0],
-        'mirror horizontally only': [1, 3],
-        'mirror vertically only': [3, 1],
-        'repeat horizontally, mirror vertically': [0, 1],
-        'mirror horizontally, repeat vertically': [1, 0],
-        'repeat horizontally, stretch vertically': [0, 2],
-        'stretch horizontally, repeat vertically': [2, 0]
+  function requestImageCharacter(reference) {
+    let entry = imageCharacterCache.get(reference);
+    if (entry) return entry;
+    entry = {
+      canvas: null,
+      width: 1,
+      height: 1,
+      pending: true,
+      shapes: new Map(),
     };
-    const maskTilingNames = Object.keys(maskTilingModes);
-
-    function resolveMaskTiling(state) {
-        const key = state ? state.maskTiling : null;
-        if (key && Object.prototype.hasOwnProperty.call(maskTilingModes, key)) return maskTilingModes[key];
-        return maskTilingModes[maskTilingDefault];
+    imageCharacterCache.set(reference, entry);
+    const parts = imageReferenceParts(reference);
+    const costume =
+      parts && findCostumeByRef(parts.targetName, parts.costumeName);
+    if (!costume) {
+      entry.pending = false;
+      return entry;
     }
-
-    function clampPercent(value) {
-        return Math.max(0, Math.min(100, value));
+    const fromSkin = rasterizeCostumeFromSkin(
+      costume,
+      parts.targetName,
+      globalImageSmoothing
+    );
+    if (fromSkin && costume.dataFormat !== "svg") {
+      Object.assign(entry, fromSkin);
+      entry.pending = false;
+      return entry;
     }
-
-    function clampPercentToUnit(value) {
-        return clampPercent(value) / 100;
-    }
-
-    const gradientTypeLinear = 'linear';
-    const gradientTypeRadial = 'radial';
-    const gradientTypeConic = 'conic';
-
-    /* stolen from PM's animated text extension code :3 */
-    const sansSerifId = 'Sans Serif';
-    const serifId = 'Serif';
-    const handwritingId = 'Handwriting';
-    const markerId = 'Marker';
-    const curlyId = 'Curly';
-    const pixelId = 'Pixel';
-
-    const playfulId = 'Playful';
-    const bubblyId = 'Bubbly';
-    const bitsAndBytesId = 'Bits and Bytes';
-    const technologicalId = 'Technological';
-    const arcadeId = 'Arcade';
-    const archivoId = 'Archivo';
-    const archivoBlackId = 'Archivo Black';
-    const scratchId = 'Scratch';
-
-    const randomId = 'Random';
-
-    const fontIds = [
-        sansSerifId, serifId, handwritingId, markerId, curlyId, pixelId,
-        playfulId, bubblyId, arcadeId, bitsAndBytesId, technologicalId,
-        scratchId, archivoId, archivoBlackId
-    ];
-
-    // in case the rendering screws up:
-    const fontFallbacks = {
-        [sansSerifId]: 'sans-serif',
-        [serifId]: 'serif',
-        [handwritingId]: 'cursive',
-        [markerId]: 'fantasy',
-        [curlyId]: 'cursive',
-        [pixelId]: 'monospace',
-        [playfulId]: 'cursive',
-        [bubblyId]: 'cursive',
-        [bitsAndBytesId]: 'monospace',
-        [technologicalId]: 'sans-serif',
-        [arcadeId]: 'monospace',
-        [archivoId]: 'sans-serif',
-        [archivoBlackId]: 'sans-serif',
-        [scratchId]: 'sans-serif'
-    };
-
-    const emojiFontStack = '"Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"';
-
-    function cssFontFamily(fontId) {
-        const fallback = fontFallbacks[fontId] || 'sans-serif';
-        return `"${fontId}", ${emojiFontStack}, ${fallback}`;
-    }
-
-    const emojiCharRe = /\p{Extended_Pictographic}|\p{Emoji_Presentation}|\p{Regional_Indicator}|[#*0-9]\uFE0F?\u20E3/u;
-
-    function isEmojiChar(char) {
-        if (!char) return false;
-        emojiCharRe.lastIndex = 0;
-        return emojiCharRe.test(char);
-    }
-
-    function randomFontOtherThan(currentFont) {
-        const others = fontIds.filter(id => id !== currentFont);
-        return others[Math.floor(Math.random() * others.length)];
-    }
-
-    function buildFontMenuItems() {
-        const builtIns = [{
-                text: 'Sans Serif',
-                value: sansSerifId
-            },
-            {
-                text: 'Serif',
-                value: serifId
-            },
-            {
-                text: 'Handwriting',
-                value: handwritingId
-            },
-            {
-                text: 'Marker',
-                value: markerId
-            },
-            {
-                text: 'Curly',
-                value: curlyId
-            },
-            {
-                text: 'Pixel',
-                value: pixelId
-            },
-            {
-                text: 'Playful',
-                value: playfulId
-            },
-            {
-                text: 'Bubbly',
-                value: bubblyId
-            },
-            {
-                text: 'Arcade',
-                value: arcadeId
-            },
-            {
-                text: 'Bits and Bytes',
-                value: bitsAndBytesId
-            },
-            {
-                text: 'Technological',
-                value: technologicalId
-            },
-            {
-                text: 'Scratch',
-                value: scratchId
-            },
-            {
-                text: 'Archivo',
-                value: archivoId
-            },
-            {
-                text: 'Archivo Black',
-                value: archivoBlackId
-            }
-        ];
-
-        const customFonts = [];
-        Array.from(document.fonts).forEach(face => {
-            const family = face.family.replace(/^["']|["']$/g, '');
-            if (!fontIds.includes(family) && !customFonts.some(f => f.value === family)) {
-                customFonts.push({
-                    text: family,
-                    value: family
-                });
-            }
-        });
-
-        return [
-            ...builtIns,
-            ...customFonts,
-            {
-                text: 'random font',
-                value: randomId
-            }
-        ];
-    }
-
-            const knownTags = ['color', 'b', 'i', 'u', 's', 'size', 'font', 'gradient', 'blur', 'shadow', 'border', 'layer', 'effect', 'perspective', 'dimensions', 'arrange'];
-    const selfClosingTags = ['wait'];
-    const tagRe = /(?<!\\)((?:\\\\)*)\[(\/?)([a-z0-9_-]+)(?:=([^\]]+))?\]/gi;
-    const tagReStrip = /(?<!\\)((?:\\\\)*)\[(\/?)([a-z0-9_-]+)(?:=([^\]]+))?\]/gi;
-    const escapedTagRe = /(\\+)(?=[\[\]])/g;
-
-    function unescapeTagEscapes(text) {
-        return text.replace(escapedTagRe, backslashes => '\\'.repeat(Math.floor(backslashes.length / 2)));
-    }
-
-    function unescapeTagBackslashPairs(text) {
-        return text.replace(/\\\\/g, '\\');
-    }
-
-    function normalizeGradientType(value) {
-        const t = Scratch.Cast.toString(value || '').toLowerCase().trim();
-        if (t === gradientTypeRadial) return gradientTypeRadial;
-        if (t === gradientTypeConic) return gradientTypeConic;
-        return gradientTypeLinear;
-    }
-
-    function parseGradientValue(value) {
-        if (!value) return null;
-        const parts = value.split('|');
-        const colorsPart = parts[0] || '';
-        const anglePart = parts.length > 1 ? parts[1] : '';
-        const typePart = parts.length > 2 ? parts[2] : '';
-        const colors = colorsPart.split(',')
-            .map(c => c.trim())
-            .filter(c => c.length > 0);
-        if (colors.length < 2) return null;
-        const angle = Scratch.Cast.toNumber(anglePart.trim());
-        const type = normalizeGradientType(typePart.trim());
-        return {
-            colors,
-            angle,
-            type
-        };
-    }
-
-    function parseShadowValue(value) {
-        if (!value) return null;
-        const parts = value.split('|');
-        const color = (parts[0] || '').trim();
-        if (!color) return null;
-        const opacity = clampPercent(Scratch.Cast.toNumber(parts.length > 1 ? parts[1] : ''));
-        const blur = Math.max(0, Scratch.Cast.toNumber(parts.length > 2 ? parts[2] : ''));
-        const offsetX = Scratch.Cast.toNumber(parts.length > 3 ? parts[3] : '');
-        const offsetY = Scratch.Cast.toNumber(parts.length > 4 ? parts[4] : '');
-        return {
-            color,
-            opacity,
-            blur,
-            offsetX,
-            offsetY
-        };
-    }
-
-    function parseBorderValue(value) {
-        if (!value) return null;
-        const parts = value.split('|');
-        const color = (parts[0] || '').trim();
-        if (!color) return null;
-        const opacity = clampPercent(Scratch.Cast.toNumber(parts.length > 1 ? parts[1] : ''));
-        const size = Math.max(0, Scratch.Cast.toNumber(parts.length > 2 ? parts[2] : ''));
-        return {
-            color,
-            opacity,
-            size
-        };
-    }
-
-    function parseLayerValue(value, fallback) {
-        if (value === undefined || value === null || Scratch.Cast.toString(value).trim() === '') return fallback || 0;
-        const layer = Scratch.Cast.toNumber(value);
-        return Number.isFinite(layer) ? layer : (fallback || 0);
-    }
-
-    function parsePerspectiveValue(value) {
-        if (!value) return null;
-        const parts = value.split('|');
-        if (parts.length !== 4) return null;
-        const values = parts.map(part => Scratch.Cast.toNumber(part));
-        if (!values.every(Number.isFinite)) return null;
-        return {
-            x: values[0],
-            y: values[1],
-            rotation: values[2],
-            scaleStrength: 0.85 * (1 - clampRange(values[3], 0, 100) / 100)
-        };
-    }
-
-    function parseDimensionsValue(value) {
-        if (!value) return null;
-        const parts = value.split(';');
-        if (parts.length !== 2) return null;
-        const width = Scratch.Cast.toNumber(parts[0]);
-        const height = Scratch.Cast.toNumber(parts[1]);
-        if (!Number.isFinite(width) || !Number.isFinite(height)) return null;
-        return { width, height };
-    }
-
-    const effectNames = ['color', 'fisheye', 'whirl', 'pixelate', 'mosaic', 'brightness', 'saturation', 'red', 'green', 'blue', 'opaque'];
-    const effectNameSet = new Set(effectNames);
-    const effectBits = {
-        color: 1,
-        fisheye: 2,
-        whirl: 4,
-        pixelate: 8,
-        mosaic: 16,
-        brightness: 32,
-        saturation: 64,
-        red: 128,
-        green: 256,
-        blue: 512,
-        opaque: 1024
-    };
-    const effectStateCache = new Map();
-    const effectStateCacheLimit = 512;
-
-    function clampRange(value, min, max) {
-        return Math.max(min, Math.min(value, max));
-    }
-
-    function normalizeEffectName(raw) {
-        const name = Scratch.Cast.toString(raw).trim().toLowerCase();
-        return effectNameSet.has(name) ? name : null;
-    }
-
-    function parseEffectValue(value) {
-        if (!value) return null;
-        const parts = value.split('|');
-        const name = normalizeEffectName(parts[0]);
-        if (!name) return null;
-        const amount = Scratch.Cast.toNumber(parts.length > 1 ? parts[1] : '');
-        return {
-            name,
-            amount: Number.isFinite(amount) ? amount : 0
-        };
-    }
-
-    function addEffectAmount(effects, name, amount) {
-        const next = Object.assign({}, effects);
-        next[name] = (next[name] || 0) + amount;
-        return next;
-    }
-
-    function buildEffectState(effects, key) {
-        const read = name => {
-            const amount = effects[name];
-            return Number.isFinite(amount) ? amount : 0;
-        };
-        let mask = 0;
-        for (const name in effectBits) {
-            if (read(name)) mask |= effectBits[name];
+    rasterizeCostumeToCanvas(
+      costume,
+      parts.targetName,
+      globalImageSmoothing
+    ).then((result) => {
+      entry.pending = false;
+      if (result) Object.assign(entry, result);
+      entry.shapes.clear();
+      for (const target of runtime.targets || []) {
+        const state = target.getCustomState(stateKey);
+        if (state && state.visible && state.rawText.indexOf("{") !== -1) {
+          state.shapeKey = null;
+          state.layout = null;
+          schedulePaint(target, state);
         }
-        return {
-            key,
-            hash: hashString(key),
-            mask,
-            hue: (read('color') / 200) % 1,
-            fisheye: Math.max(0, (read('fisheye') + 100) / 100),
-            whirl: -read('whirl') * Math.PI / 180,
-            pixelate: Math.abs(read('pixelate')) / 10,
-            mosaic: clampRange(Math.round((Math.abs(read('mosaic')) + 10) / 10), 1, 512),
-            brightness: clampRange(read('brightness'), -100, 100) / 100,
-            saturation: read('saturation') / 100 + 1,
-            red: clampRange(read('red'), -100, 100) / 100 * 4 + 1,
-            green: clampRange(read('green'), -100, 100) / 100 * 4 + 1,
-            blue: clampRange(read('blue'), -100, 100) / 100 * 4 + 1,
-            opaque: clampRange(Math.ceil(read('opaque')), 1, 100)
-        };
-    }
-
-    function resolveEffectState(base, override) {
-        if (!base && !override) return null;
-        let merged = base || {};
-        if (override) {
-            merged = Object.assign({}, base);
-            for (const name in override) merged[name] = override[name];
-        }
-        let key = '';
-        for (let i = 0; i < effectNames.length; i++) {
-            const amount = merged[effectNames[i]];
-            if (amount && Number.isFinite(amount)) key += effectNames[i] + ':' + amount + ';';
-        }
-        if (!key) return null;
-        let state = effectStateCache.get(key);
-        if (state === undefined) {
-            state = buildEffectState(merged, key);
-            if (state.mask === 0) state = null;
-            if (effectStateCache.size >= effectStateCacheLimit) effectStateCache.clear();
-            effectStateCache.set(key, state);
-        }
-        return state;
-    }
-
-    let gradientSpanIdSeq = 1;
-
-    const graphemeSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function' ?
-        new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
-
-    function splitGraphemes(str) {
-        if (!str) return [];
-        if (graphemeSegmenter) {
-            const out = [];
-            for (const seg of graphemeSegmenter.segment(str)) out.push(seg.segment);
-            return out;
-        }
-        return Array.from(str);
-    }
-
-    function compileArrangementExpression(source) {
-        const tokens = [];
-        let remaining = Scratch.Cast.toString(source || '');
-        while (remaining.trim()) {
-            remaining = remaining.trimStart();
-            const match = remaining.match(/^(?:(\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|[a-z_][a-z0-9_]*|[()+\-*/%^,])/i);
-            if (!match) return null;
-            tokens.push(match[0]);
-            remaining = remaining.slice(match[0].length);
-        }
-        if (!tokens.length) return null;
-        const squarePoint = (size, index, count) => {
-            if (count < 4) {
-                const t = index / Math.max(count, 1) * 4;
-                const side = Math.min(3, Math.floor(t));
-                const step = t - Math.floor(t);
-                if (side === 0) return { x: -size + 2 * size * step, y: -size };
-                if (side === 1) return { x: size, y: -size + 2 * size * step };
-                if (side === 2) return { x: size - 2 * size * step, y: size };
-                return { x: -size, y: size - 2 * size * step };
-            }
-            const extraPerSide = [0, 0, 0, 0];
-            const sideOrder = [0, 2, 1, 3];
-            for (let extra = 0; extra < count - 4; extra++) {
-                extraPerSide[sideOrder[extra % sideOrder.length]]++;
-            }
-            const points = [];
-            const corners = [
-                { x: -size, y: -size },
-                { x: size, y: -size },
-                { x: size, y: size },
-                { x: -size, y: size }
-            ];
-            for (let side = 0; side < 4; side++) {
-                const start = corners[side];
-                const end = corners[(side + 1) % 4];
-                points.push(start);
-                for (let point = 1; point <= extraPerSide[side]; point++) {
-                    const ratio = point / (extraPerSide[side] + 1);
-                    points.push({
-                        x: start.x + (end.x - start.x) * ratio,
-                        y: start.y + (end.y - start.y) * ratio
-                    });
-                }
-            }
-            return points[index] || corners[0];
-        };
-        let cursor = 0;
-        const functions = {
-            abs: Math.abs,
-            acos: Math.acos,
-            asin: Math.asin,
-            atan: Math.atan,
-            ceil: Math.ceil,
-            cos: Math.cos,
-            exp: Math.exp,
-            floor: Math.floor,
-            log: Math.log,
-            max: Math.max,
-            min: Math.min,
-            round: Math.round,
-            sin: Math.sin,
-            sqrt: Math.sqrt,
-            squarex: (size, index, count) => squarePoint(size, index, count).x,
-            squarey: (size, index, count) => squarePoint(size, index, count).y,
-            tan: Math.tan
-        };
-        const parsePrimary = () => {
-            const token = tokens[cursor++];
-            if (token === undefined) throw new Error('expression ended');
-            if (token === '(') {
-                const value = parseBinary(0);
-                if (tokens[cursor++] !== ')') throw new Error('missing close parenthesis');
-                return value;
-            }
-            if (token === '+' || token === '-') {
-                const value = parsePrimary();
-                return token === '+' ? value : (i, n) => -value(i, n);
-            }
-            if (/^(?:\d|\.)/.test(token)) {
-                const value = Scratch.Cast.toNumber(token);
-                return () => value;
-            }
-            const name = token.toLowerCase();
-            if (Object.prototype.hasOwnProperty.call(functions, name)) {
-                if (tokens[cursor++] !== '(') throw new Error('function requires arguments');
-                const args = [];
-                if (tokens[cursor] !== ')') {
-                    do {
-                        args.push(parseBinary(0));
-                        if (tokens[cursor] !== ',') break;
-                        cursor++;
-                    } while (true);
-                }
-                if (tokens[cursor++] !== ')') throw new Error('missing function close parenthesis');
-                return (i, n) => functions[name](...args.map(arg => arg(i, n)));
-            }
-            if (name === 'i' || name === 'index') return i => i;
-            if (name === 'n' || name === 'count') return (i, n) => n;
-            if (name === 'pi') return () => Math.PI;
-            if (name === 'tau') return () => Math.PI * 2;
-            throw new Error('unknown expression name');
-        };
-        const precedence = { '+': 1, '-': 1, '*': 2, '/': 2, '%': 2, '^': 3 };
-        const parseBinary = minPrecedence => {
-            let left = parsePrimary();
-            while (cursor < tokens.length) {
-                const operator = tokens[cursor];
-                const level = precedence[operator];
-                if (level === undefined || level < minPrecedence) break;
-                cursor++;
-                const right = parseBinary(level + (operator === '^' ? 0 : 1));
-                const previous = left;
-                if (operator === '+') left = (i, n) => previous(i, n) + right(i, n);
-                else if (operator === '-') left = (i, n) => previous(i, n) - right(i, n);
-                else if (operator === '*') left = (i, n) => previous(i, n) * right(i, n);
-                else if (operator === '/') left = (i, n) => previous(i, n) / right(i, n);
-                else if (operator === '%') left = (i, n) => previous(i, n) % right(i, n);
-                else left = (i, n) => Math.pow(previous(i, n), right(i, n));
-            }
-            return left;
-        };
-        try {
-            const expression = parseBinary(0);
-            if (cursor !== tokens.length) return null;
-            return (i, n) => {
-                const result = expression(i, n);
-                return Number.isFinite(result) ? clampRange(result, -100000, 100000) : 0;
-            };
-        } catch (e) {
-            return null;
-        }
-    }
-
-    function parseArrangementValue(value, id) {
-        if (!value) return null;
-        const separator = value.indexOf('|');
-        if (separator < 0 || value.indexOf('|', separator + 1) >= 0) return null;
-        const x = compileArrangementExpression(value.slice(0, separator));
-        const y = compileArrangementExpression(value.slice(separator + 1));
-        if (!x || !y) return null;
-        return { id, x, y };
-    }
-
-    function parseRichText(text, base) {
-        text = prepareImageMarkup(text);
-        const families = new Set([base.font]);
-        const stack = [Object.assign({
-            customTags: [],
-            gradientOccurrenceIndex: -1,
-            shadow: null,
-            border: null,
-            layer: 0,
-            effects: null,
-            perspectives: [],
-            dimensions: null,
-            arrangement: null
-        }, base)];
-        const out = [];
-        tagRe.lastIndex = 0;
-        let i = 0;
-        let match;
-        let gradientOccurrenceSeq = 0;
-        let arrangementOccurrenceSeq = 0;
-        const appendText = segment => {
-            const graphemes = splitGraphemes(segment);
-            for (const g of graphemes) {
-                const style = stack[stack.length - 1];
-                const imageInfo = imageCharacterTokens.get(g) || null;
-                out.push({
-                    char: g,
-                    image: imageInfo,
-                    color: style.color,
-                    bold: style.bold,
-                    italic: style.italic,
-                    underline: style.underline,
-                    strike: style.strike,
-                    size: imageInfo ? imageScaledSize(style.size, imageInfo) : style.size,
-                    font: style.font,
-                    blur: style.blur,
-                    tags: style.customTags,
-                    gradient: style.gradient,
-                    gradientSpanId: style.gradientSpanId,
-                    gradientOccurrenceIndex: style.gradientOccurrenceIndex,
-                    shadow: style.shadow,
-                    border: style.border,
-                    layer: style.layer || 0,
-                    effects: style.effects || null,
-                    perspectives: style.perspectives || [],
-                    dimensions: style.dimensions || null,
-                    arrangement: style.arrangement || null
-                });
-                families.add(style.font);
-            }
-        };
-        while ((match = tagRe.exec(text)) !== null || i < text.length) {
-            const tagStart = match ? match.index : text.length;
-            if (i < tagStart) {
-                appendText(unescapeTagEscapes(text.slice(i, tagStart)));
-                i = tagStart;
-            }
-            if (!match) break;
-            appendText(unescapeTagBackslashPairs(match[1]));
-            const closing = match[2] === '/';
-            const tag = match[3].toLowerCase();
-            const value = match[4];
-            if (selfClosingTags.indexOf(tag) !== -1) {
-                i = match.index + match[0].length;
-                continue;
-            }
-            if (closing) {
-                if (stack.length > 1) stack.pop();
-            } else {
-                const prev = stack[stack.length - 1];
-                const top = {
-                    color: prev.color,
-                    bold: prev.bold,
-                    italic: prev.italic,
-                    underline: prev.underline,
-                    strike: prev.strike,
-                    size: prev.size,
-                    font: prev.font,
-                    blur: prev.blur,
-                    customTags: prev.customTags,
-                    gradient: prev.gradient,
-                    gradientSpanId: prev.gradientSpanId,
-                    gradientOccurrenceIndex: prev.gradientOccurrenceIndex,
-                    shadow: prev.shadow,
-                    border: prev.border,
-                    layer: prev.layer || 0,
-                    effects: prev.effects || null,
-                    perspectives: prev.perspectives || [],
-                    dimensions: prev.dimensions || null,
-                    arrangement: prev.arrangement || null
-                };
-                if (knownTags.indexOf(tag) !== -1) {
-                    switch (tag) {
-                        case 'color':
-                            top.color = value || top.color;
-                            break;
-                        case 'b':
-                            top.bold = true;
-                            break;
-                        case 'i':
-                            top.italic = true;
-                            break;
-                        case 'u':
-                            top.underline = true;
-                            break;
-                        case 's':
-                            top.strike = true;
-                            break;
-                        case 'size':
-                            top.size = Scratch.Cast.toNumber(value) || top.size;
-                            break;
-                        case 'font':
-                            top.font = value === randomId ?
-                                randomFontOtherThan(prev.font) :
-                                (value || top.font);
-                            break;
-                        case 'gradient': {
-                            const parsed = parseGradientValue(value);
-                            top.gradient = parsed || top.gradient;
-                            top.gradientSpanId = parsed ? gradientSpanIdSeq++ : top.gradientSpanId;
-                            top.gradientOccurrenceIndex = parsed ? gradientOccurrenceSeq++ : top.gradientOccurrenceIndex;
-                            break;
-                        }
-                        case 'blur':
-                            top.blur = clampPercent(Scratch.Cast.toNumber(value));
-                            break;
-                        case 'shadow': {
-                            const parsedShadow = parseShadowValue(value);
-                            top.shadow = parsedShadow || top.shadow;
-                            break;
-                        }
-                        case 'border': {
-                            const parsedBorder = parseBorderValue(value);
-                            top.border = parsedBorder || top.border;
-                            break;
-                        }
-                        case 'layer':
-                            top.layer = parseLayerValue(value, top.layer);
-                            break;
-                        case 'effect': {
-                            const parsedEffect = parseEffectValue(value);
-                            if (parsedEffect) top.effects = addEffectAmount(top.effects, parsedEffect.name, parsedEffect.amount);
-                            break;
-                        }
-                        case 'perspective': {
-                            const parsedPerspective = parsePerspectiveValue(value);
-                            if (parsedPerspective) top.perspectives = top.perspectives.concat([parsedPerspective]);
-                            break;
-                        }
-                        case 'dimensions':
-                            top.dimensions = parseDimensionsValue(value) || top.dimensions;
-                            break;
-                        case 'arrange':
-                            top.arrangement = parseArrangementValue(value, arrangementOccurrenceSeq++) || top.arrangement;
-                            break;
-                    }
-                } else {
-                    top.customTags = top.customTags.concat([tag]);
-                }
-                stack.push(top);
-            }
-            i = match.index + match[0].length;
-        }
-        out.families = families;
-        const arrangementGroups = new Map();
-        for (const char of out) {
-            if (char.char === '\n') continue;
-            if (!char.arrangement) continue;
-            let group = arrangementGroups.get(char.arrangement.id);
-            if (!group) {
-                group = { arrangement: char.arrangement, chars: [] };
-                arrangementGroups.set(char.arrangement.id, group);
-            }
-            group.chars.push(char);
-        }
-        for (const group of arrangementGroups.values()) {
-            const count = group.chars.length;
-            for (let index = 0; index < count; index++) {
-                const char = group.chars[index];
-                char.arrangementOffset = {
-                    x: group.arrangement.x(index, count),
-                    y: group.arrangement.y(index, count)
-                };
-            }
-        }
-        for (const char of out) {
-            if (!char.dimensions) continue;
-            const scaleX = Math.max(0.01, (base.size + char.dimensions.width) / base.size);
-            const scaleY = Math.max(0.01, (base.size + char.dimensions.height) / base.size);
-            char.dimensionScaleX = scaleX;
-            char.dimensionScaleY = scaleY;
-        }
-        out.dimensions = null;
-        return out;
-    }
-
-    function characterStyleSnapshot(style) {
-        return {
-            color: style.color,
-            bold: style.bold,
-            italic: style.italic,
-            underline: style.underline,
-            strike: style.strike,
-            size: style.size,
-            font: style.font,
-            blur: style.blur,
-            tags: Array.isArray(style.tags) ? style.tags.slice() : []
-        };
-    }
-
-    function styleSnapshotMatches(snapshot, style) {
-        if (!snapshot) return false;
-        if (snapshot.color !== style.color) return false;
-        if (snapshot.bold !== style.bold) return false;
-        if (snapshot.italic !== style.italic) return false;
-        if (snapshot.underline !== style.underline) return false;
-        if (snapshot.strike !== style.strike) return false;
-        if (snapshot.size !== style.size) return false;
-        if (snapshot.font !== style.font) return false;
-        if (snapshot.blur !== style.blur) return false;
-        const tags = Array.isArray(style.tags) ? style.tags : null;
-        const snapTags = snapshot.tags;
-        if (!tags) return snapTags.length === 0;
-        if (tags.length !== snapTags.length) return false;
-        for (let i = 0; i < tags.length; i++) {
-            if (tags[i] !== snapTags[i]) return false;
-        }
-        return true;
-    }
-
-    function applyCharacterStyleOverrides(chars, overrides) {
-        const families = chars.families;
-        for (const index in overrides) {
-            const char = chars[index];
-            const override = overrides[index];
-            if (!char || !override) continue;
-            if (override.color !== undefined) char.color = override.color;
-            if (override.bold !== undefined) char.bold = override.bold;
-            if (override.italic !== undefined) char.italic = override.italic;
-            if (override.underline !== undefined) char.underline = override.underline;
-            if (override.strike !== undefined) char.strike = override.strike;
-            if (override.size !== undefined) char.size = override.size;
-            if (override.font !== undefined) char.font = override.font;
-            if (override.blur !== undefined) char.blur = override.blur;
-            if (Number.isFinite(override.dimensionOffsetX)) char.dimensionScaleX = Math.max(0.01, (char.size + override.dimensionOffsetX) / char.size);
-            if (Number.isFinite(override.dimensionOffsetY)) char.dimensionScaleY = Math.max(0.01, (char.size + override.dimensionOffsetY) / char.size);
-            if (families) families.add(override.font);
-        }
-    }
-
-    function characterStyleFromJSON(value, base) {
-        if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-        const style = characterStyleSnapshot(base);
-        if (typeof value.color === 'string') style.color = value.color;
-        if (typeof value.bold === 'boolean') style.bold = value.bold;
-        if (typeof value.italic === 'boolean') style.italic = value.italic;
-        if (typeof value.underline === 'boolean') style.underline = value.underline;
-        if (typeof value.strike === 'boolean') style.strike = value.strike;
-        if (Number.isFinite(value.size)) style.size = Math.max(1, value.size);
-        if (typeof value.font === 'string') style.font = value.font;
-        if (Number.isFinite(value.blur)) style.blur = clampPercent(value.blur);
-        if (Array.isArray(value.tags) && value.tags.every(tag => typeof tag === 'string')) {
-            style.tags = value.tags.slice();
-        }
-        return style;
-    }
-
-    let stripMarkupCacheKey = null;
-    let stripMarkupCacheValue = null;
-
-    function stripMarkup(text) {
-        if (text === stripMarkupCacheKey) return stripMarkupCacheValue;
-        tagReStrip.lastIndex = 0;
-        const result = unescapeTagEscapes(prepareImageMarkup(text).replace(tagReStrip, (tag, backslashes) => unescapeTagBackslashPairs(backslashes)));
-        stripMarkupCacheKey = text;
-        stripMarkupCacheValue = result;
-        return result;
-    }
-
-    function defaultBaseStyle() {
-        return {
-            color: '#9966ff',
-            bold: false,
-            italic: false,
-            underline: false,
-            strike: false,
-            size: 32,
-            font: handwritingId,
-            blur: 0,
-            customTags: [],
-            gradient: null,
-            gradientSpanId: null,
-            shadow: null,
-            border: null,
-            layer: 0,
-            effects: null
-        };
-    }
-
-    const waitRe = /(?<!\\)((?:\\\\)*)\[wait=([0-9]*\.?[0-9]+)\]/gi;
-
-    let splitWaitStagesCacheKey = null;
-    let splitWaitStagesCacheValue = null;
-
-    function splitWaitStages(text) {
-        if (text === splitWaitStagesCacheKey) return splitWaitStagesCacheValue;
-        waitRe.lastIndex = 0;
-        const stages = [];
-        let i = 0;
-        let match;
-        let textSoFar = '';
-        while ((match = waitRe.exec(text)) !== null) {
-            textSoFar += text.slice(i, match.index) + match[1];
-            stages.push({
-                text: textSoFar,
-                waitAfter: Math.max(0, Scratch.Cast.toNumber(match[2]))
-            });
-            i = match.index + match[0].length;
-        }
-        textSoFar += text.slice(i);
-        stages.push({
-            text: textSoFar,
-            waitAfter: 0
-        });
-        splitWaitStagesCacheKey = text;
-        splitWaitStagesCacheValue = stages;
-        return stages;
-    }
-
-    function defaultState() {
-        return {
-            rawText: '',
-            finalText: '',
-            visible: false,
-            baseStyle: defaultBaseStyle(),
-            align: 'center',
-            smoothing: true,
-            mapMasksToStageCoordinates: false,
-            maskTiling: maskTilingDefault,
-            cullOffscreen: true,
-            cullRegion: null,
-            cullBounds: null,
-            emojiMode: 1,
-            growDownwardOnly: false,
-            letterSpacing: 0,
-            lineSpacing: 1.2,
-            listingPadding: true,
-            typingSpeeds: {
-                default: 0.05,
-                symbols: 0.05,
-                punctuation: 0.15,
-                numbers: 0.05
-            },
-            customTypingSpeeds: {},
-            maxWidth: null,
-            maxHeight: null,
-            textShadow: {
-                enabled: false,
-                color: '#000000',
-                opacity: 50,
-                blur: 8,
-                offsetX: 0,
-                offsetY: 0
-            },
-            textBackground: {
-                enabled: false,
-                color: '#000000',
-                opacity: 50,
-                radius: 8,
-                padding: 8
-            },
-            textBackgroundBorder: {
-                color: '#000000',
-                size: 0,
-                roundness: 100
-            },
-            textBorder: {
-                enabled: false,
-                color: '#000000',
-                opacity: 100,
-                size: 2
-            },
-            charOverrides: {},
-            charOverridesVersion: 0,
-            charEffects: {},
-            charTransformsVersion: 0,
-            animationDirtyIndices: new Set(),
-            animationDirtyVersion: 0,
-            animationDirtyBaseVersion: 0,
-            resetCharTransformsOnText: true,
-            charStyleOverrides: {},
-            charStyleOverridesVersion: 0,
-            charMasks: {},
-            charMasksVersion: 0,
-            charMaskGeometryVersion: 0,
-            typingControl: null,
-            skinId: null,
-            drawableWidth: 0,
-            drawableHeight: 0,
-            charBoxes: [],
-            charsByTag: new Map(),
-            shapeKey: null,
-            layoutKey: null,
-            layout: null,
-            charBoxesLayout: null,
-            paintOps: null,
-            paintOpsByCharIndex: null,
-            paintOpsKey: null,
-            paintOpsGeometryKey: null,
-            paintOpsTransformsVersion: 0,
-            paintOpsMasksVersion: 0,
-            paintOpsLayout: null,
-            paintDirty: true,
-            paintFingerprint: null,
-            renderInFlight: false,
-            renderQueued: false,
-            lastFamiliesKey: null,
-            lastFontDefs: '',
-            revealToken: 0,
-            fontsPendingAtMeasure: false,
-            hasPaintedOnce: false,
-            taggedIndicesCache: null,
-            taggedIndicesCacheKey: null,
-            charLineIndicesCache: null,
-            charLineIndicesCacheKey: null,
-            wordSpansCache: null,
-            wordSpansCacheKey: null,
-            paintOpPool: [],
-            renderResolution: 'global',
-            typingFullRaw: null,
-            typingBoxKey: null,
-            typingBoxWidth: 0,
-            typingBoxHeight: 0,
-            typingBoxLineWidths: null,
-            typingBoxGradientSpans: null,
-            isTyping: false
-        };
-    }
-
-    function getShapeKey(state) {
-        const base = state.baseStyle;
-        return [
-            state.rawText,
-            state.listingPadding ? 1 : 0,
-            base.color,
-            base.bold ? 1 : 0,
-            base.italic ? 1 : 0,
-            base.underline ? 1 : 0,
-            base.strike ? 1 : 0,
-            base.size,
-            base.font,
-            state.letterSpacing,
-            state.lineSpacing,
-            state.maxWidth || 0,
-            state.maxHeight || 0,
-            state.charStyleOverridesVersion
-        ].join('\u0001');
-    }
-
-    function getState(target) {
-        let state = target.getCustomState(stateKey);
-        if (!state) {
-            state = defaultState();
-            target.setCustomState(stateKey, state);
-        } else if (!state.iiMigrated) {
-            const defaults = defaultState();
-            state.textShadow = Object.assign(defaults.textShadow, state.textShadow || {});
-            state.textBackground = Object.assign(defaults.textBackground, state.textBackground || {});
-            state.textBackgroundBorder = Object.assign(defaults.textBackgroundBorder, state.textBackgroundBorder || {});
-            state.textBorder = Object.assign(defaults.textBorder, state.textBorder || {});
-            state.typingSpeeds = Object.assign(defaults.typingSpeeds, state.typingSpeeds || {});
-            state.customTypingSpeeds = Object.assign({}, state.customTypingSpeeds || {});
-            state.smoothing = state.smoothing === undefined ? defaults.smoothing : Scratch.Cast.toBoolean(state.smoothing);
-            state.listingPadding = state.listingPadding === undefined ? defaults.listingPadding : Scratch.Cast.toBoolean(state.listingPadding);
-            if (!['global', 'native', '1x', '2x', '3x', '4x'].includes(state.renderResolution)) state.renderResolution = defaults.renderResolution;
-            state.mapMasksToStageCoordinates = state.mapMasksToStageCoordinates === undefined ?
-                defaults.mapMasksToStageCoordinates :
-                Scratch.Cast.toBoolean(state.mapMasksToStageCoordinates);
-            if (!Object.prototype.hasOwnProperty.call(maskTilingModes, state.maskTiling)) state.maskTiling = defaults.maskTiling;
-            state.cullOffscreen = state.cullOffscreen === undefined ? defaults.cullOffscreen : Scratch.Cast.toBoolean(state.cullOffscreen);
-            if (state.emojiMode !== 1 && state.emojiMode !== 2) state.emojiMode = defaults.emojiMode;
-            state.growDownwardOnly = state.growDownwardOnly === undefined ? defaults.growDownwardOnly : Scratch.Cast.toBoolean(state.growDownwardOnly);
-            state.charStyleOverrides = Object.assign({}, state.charStyleOverrides || {});
-            state.resetCharTransformsOnText = state.resetCharTransformsOnText === undefined ? defaults.resetCharTransformsOnText : Scratch.Cast.toBoolean(state.resetCharTransformsOnText);
-            if (typeof state.charStyleOverridesVersion !== 'number') state.charStyleOverridesVersion = 0;
-            if (typeof state.charTransformsVersion !== 'number') state.charTransformsVersion = 0;
-            if (typeof state.paintOpsTransformsVersion !== 'number') state.paintOpsTransformsVersion = 0;
-            if (typeof state.paintOpsMasksVersion !== 'number') state.paintOpsMasksVersion = 0;
-            if (!(state.animationDirtyIndices instanceof Set)) state.animationDirtyIndices = new Set();
-            if (state.typingControl !== 'skip' && state.typingControl !== 'stop') state.typingControl = null;
-            state.iiMigrated = true;
-        }
-        if (!(state.animationDirtyIndices instanceof Set)) state.animationDirtyIndices = new Set();
-        if (state.renderResolution !== 'global' && !renderResolutionModes.includes(state.renderResolution)) state.renderResolution = 'global';
-        if (state.listingPadding === undefined) state.listingPadding = true;
-        if (state.mapMasksToStageCoordinates === undefined) state.mapMasksToStageCoordinates = false;
-        if (!Object.prototype.hasOwnProperty.call(maskTilingModes, state.maskTiling)) state.maskTiling = maskTilingDefault;
-        return state;
-    }
-
-    const typingPunctuation = '.,!?;:…';
-    const typingSymbols = '@#$%^&*+=<>/\\|~`_-()[]{}';
-
-    function typingGroupForCharacter(char) {
-        if (/^[0-9]$/.test(char)) return 'numbers';
-        if (typingPunctuation.includes(char)) return 'punctuation';
-        if (typingSymbols.includes(char)) return 'symbols';
-        return 'default';
-    }
-
-    function typingDelayForCharacter(state, char) {
-        if (_hasOwn.call(state.customTypingSpeeds, char)) return state.customTypingSpeeds[char];
-        return state.typingSpeeds[typingGroupForCharacter(char)];
-    }
-
-    function splitTypingSteps(text) {
-        const steps = [];
-        tagRe.lastIndex = 0;
-        let lastIndex = 0;
-        let match;
-
-        const addCharacters = value => {
-            const addPlainCharacters = plain => {
-                for (const char of splitGraphemes(plain)) {
-                    steps.push({ content: char, char });
-                }
-            };
-            const images = /(\\*)\{([^{}]+)\}/g;
-            let last = 0;
-            let imageMatch;
-            while ((imageMatch = images.exec(value)) !== null) {
-                if (imageMatch[1].length % 2 === 1 || !parseImageMarkupContent(imageMatch[2])) continue;
-                addPlainCharacters(value.slice(last, imageMatch.index));
-                steps.push({ content: imageMatch[0], char: imageMatch[1] ? '\\' : null, image: !imageMatch[1] });
-                last = images.lastIndex;
-            }
-            addPlainCharacters(value.slice(last));
-        };
-
-        while ((match = tagRe.exec(text)) !== null) {
-            addCharacters(text.slice(lastIndex, match.index));
-            const tag = match[3].toLowerCase();
-            const value = match[4];
-            if (selfClosingTags.indexOf(tag) !== -1) {
-                if (tag === 'wait') {
-                    if (match[1]) {
-                        steps.push({
-                            content: match[0],
-                            char: '\\'
-                        });
-                    }
-                    steps.push({
-                        content: '',
-                        char: null,
-                        wait: Math.max(0, Scratch.Cast.toNumber(value))
-                    });
-                } else {
-                    steps.push({
-                        content: match[0],
-                        char: null
-                    });
-                }
-            } else {
-                steps.push({
-                    content: match[0],
-                    char: match[1] ? '\\' : null
-                });
-            }
-            lastIndex = match.index + match[0].length;
-        }
-        addCharacters(text.slice(lastIndex));
-        return steps;
-    }
-
-    function exportTextSettings(state) {
-        return JSON.stringify({
-            version: 1,
-            baseStyle: {
-                color: state.baseStyle.color,
-                bold: state.baseStyle.bold,
-                italic: state.baseStyle.italic,
-                underline: state.baseStyle.underline,
-                strike: state.baseStyle.strike,
-                size: state.baseStyle.size,
-                font: state.baseStyle.font
-            },
-            align: state.align,
-            smoothing: state.smoothing,
-            renderResolution: state.renderResolution,
-            mapMasksToStageCoordinates: state.mapMasksToStageCoordinates,
-            maskTiling: state.maskTiling,
-            cullOffscreen: state.cullOffscreen,
-            emojiMode: state.emojiMode,
-            growDownwardOnly: state.growDownwardOnly,
-            resetCharTransformsOnText: state.resetCharTransformsOnText,
-            letterSpacing: state.letterSpacing,
-            lineSpacing: state.lineSpacing,
-            listingPadding: state.listingPadding,
-            typingSpeeds: Object.assign({}, state.typingSpeeds),
-            customTypingSpeeds: Object.assign({}, state.customTypingSpeeds),
-            maxWidth: state.maxWidth,
-            maxHeight: state.maxHeight,
-            textShadow: Object.assign({}, state.textShadow),
-            textBackground: Object.assign({}, state.textBackground),
-            textBackgroundBorder: Object.assign({}, state.textBackgroundBorder),
-            textBorder: Object.assign({}, state.textBorder)
-        });
-    }
-
-    function applyTextSettings(state, settings) {
-        if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return false;
-
-        const base = settings.baseStyle;
-        if (base && typeof base === 'object' && !Array.isArray(base)) {
-            if (typeof base.color === 'string') state.baseStyle.color = base.color;
-            if (typeof base.bold === 'boolean') state.baseStyle.bold = base.bold;
-            if (typeof base.italic === 'boolean') state.baseStyle.italic = base.italic;
-            if (typeof base.underline === 'boolean') state.baseStyle.underline = base.underline;
-            if (typeof base.strike === 'boolean') state.baseStyle.strike = base.strike;
-            if (Number.isFinite(base.size)) state.baseStyle.size = Math.max(1, base.size);
-            if (typeof base.font === 'string') state.baseStyle.font = base.font;
-        }
-        if (settings.align === 'left' || settings.align === 'center' || settings.align === 'right' || settings.align === 'justify') {
-            state.align = settings.align;
-        }
-        if (settings.smoothing !== undefined) state.smoothing = Scratch.Cast.toBoolean(settings.smoothing);
-        if (['global', 'native', '1x', '2x', '3x', '4x'].includes(settings.renderResolution)) state.renderResolution = settings.renderResolution;
-        if (typeof settings.mapMasksToStageCoordinates === 'boolean') {
-            state.mapMasksToStageCoordinates = settings.mapMasksToStageCoordinates;
-        }
-        if (typeof settings.maskTiling === 'string' && Object.prototype.hasOwnProperty.call(maskTilingModes, settings.maskTiling)) {
-            state.maskTiling = settings.maskTiling;
-        }
-        if (settings.cullOffscreen !== undefined) state.cullOffscreen = Scratch.Cast.toBoolean(settings.cullOffscreen);
-        if (settings.emojiMode === 1 || settings.emojiMode === 2) state.emojiMode = settings.emojiMode;
-        if (settings.growDownwardOnly !== undefined) state.growDownwardOnly = Scratch.Cast.toBoolean(settings.growDownwardOnly);
-        if (settings.resetCharTransformsOnText !== undefined) state.resetCharTransformsOnText = Scratch.Cast.toBoolean(settings.resetCharTransformsOnText);
-        if (Number.isFinite(settings.letterSpacing)) state.letterSpacing = settings.letterSpacing;
-        if (Number.isFinite(settings.lineSpacing)) state.lineSpacing = Math.max(0, settings.lineSpacing);
-        if (typeof settings.listingPadding === 'boolean') state.listingPadding = settings.listingPadding;
-        if (settings.typingSpeeds && typeof settings.typingSpeeds === 'object' && !Array.isArray(settings.typingSpeeds)) {
-            for (const group of ['default', 'symbols', 'punctuation', 'numbers']) {
-                if (Number.isFinite(settings.typingSpeeds[group])) {
-                    state.typingSpeeds[group] = Math.max(0, settings.typingSpeeds[group]);
-                }
-            }
-        }
-        if (settings.customTypingSpeeds && typeof settings.customTypingSpeeds === 'object' && !Array.isArray(settings.customTypingSpeeds)) {
-            state.customTypingSpeeds = {};
-            for (const char in settings.customTypingSpeeds) {
-                if (Number.isFinite(settings.customTypingSpeeds[char])) {
-                    state.customTypingSpeeds[char] = Math.max(0, settings.customTypingSpeeds[char]);
-                }
-            }
-        }
-        if (settings.maxWidth === null || Number.isFinite(settings.maxWidth)) state.maxWidth = settings.maxWidth;
-        if (settings.maxHeight === null || Number.isFinite(settings.maxHeight)) state.maxHeight = settings.maxHeight;
-
-        const copySettings = (source, target, keys) => {
-            if (!source || typeof source !== 'object' || Array.isArray(source)) return;
-            for (const key of keys) {
-                if (typeof target[key] === 'boolean' && typeof source[key] === 'boolean') {
-                    target[key] = source[key];
-                } else if (typeof target[key] === 'number' && Number.isFinite(source[key])) {
-                    target[key] = source[key];
-                } else if (typeof target[key] === 'string' && typeof source[key] === 'string') {
-                    target[key] = source[key];
-                }
-            }
-        };
-
-        copySettings(settings.textShadow, state.textShadow, ['enabled', 'color', 'opacity', 'blur', 'offsetX', 'offsetY']);
-        copySettings(settings.textBackground, state.textBackground, ['enabled', 'color', 'opacity', 'radius', 'padding']);
-        copySettings(settings.textBackgroundBorder, state.textBackgroundBorder, ['color', 'size', 'roundness']);
-        copySettings(settings.textBorder, state.textBorder, ['enabled', 'color', 'opacity', 'size']);
-        state.shapeKey = null;
-        state.layoutKey = null;
-        state.layout = null;
-        state.paintDirty = true;
-        state.paintFingerprint = null;
-        return true;
-    }
-
-    function getCharOverride(state, index) {
-        if (!state.charOverrides[index]) {
-            state.charOverrides[index] = {
-                x: 0,
-                y: 0,
-                rotation: 0,
-                opacity: 1,
-                scale: 1,
-                color: null
-            };
-            state.charOverridesVersion++;
-            state.charTransformsVersion++;
-        }
-        return state.charOverrides[index];
-    }
-
-    function resetCharacterTransformsState(state) {
-        const hasEffects = !!state.charEffects && Object.keys(state.charEffects).length > 0;
-        const hasDimensionOverrides = Object.keys(state.charStyleOverrides || {}).some(index => {
-            const override = state.charStyleOverrides[index];
-            return override && (override.dimensionOffsetX !== undefined || override.dimensionOffsetY !== undefined);
-        });
-        if (!Object.keys(state.charOverrides).length && !hasEffects && !hasDimensionOverrides) return;
-        state.charOverrides = {};
-        state.charEffects = {};
-        for (const index in state.charStyleOverrides) {
-            const override = state.charStyleOverrides[index];
-            if (!override) continue;
-            delete override.dimensionOffsetX;
-            delete override.dimensionOffsetY;
-            if (!Object.keys(override).length) delete state.charStyleOverrides[index];
-        }
-        state.charOverridesVersion++;
-        state.charTransformsVersion++;
-        state.charStyleOverridesVersion++;
-        state.shapeKey = null;
-        state.layout = null;
-        state.paintDirty = true;
-        state.paintFingerprint = null;
-    }
-
-    function setCharMaskForIndex(state, index, mask) {
-        state.charMasks[index] = mask;
-        state.charMasksVersion++;
-        state.charMaskGeometryVersion++;
-    }
-
-    function clearCharMaskForIndex(state, index) {
-        if (!state.charMasks[index]) return false;
-        delete state.charMasks[index];
-        state.charMasksVersion++;
-        state.charMaskGeometryVersion++;
-        return true;
-    }
-
-    function emptyAABB() {
-        return { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
-    }
-
-    function aabbIsFinite(box) {
-        return Number.isFinite(box.minX) && Number.isFinite(box.maxX) &&
-            Number.isFinite(box.minY) && Number.isFinite(box.maxY);
-    }
-
-    function expandAABBToPoint(box, x, y) {
-        box.minX = Math.min(box.minX, x);
-        box.maxX = Math.max(box.maxX, x);
-        box.minY = Math.min(box.minY, y);
-        box.maxY = Math.max(box.maxY, y);
-        return box;
-    }
-
-    function pointsToAABB(points) {
-        const box = emptyAABB();
-        for (const [x, y] of points) expandAABBToPoint(box, x, y);
-        return box;
-    }
-
-    function charLocalAABB(state, startIdx, endIdx) {
-        const box = emptyAABB();
-        let found = false;
-        for (let idx = startIdx; idx <= endIdx; idx++) {
-            const charBox = state.charBoxes[idx];
-            if (!charBox) continue;
-            found = true;
-            const halfW = charBox.width / 2;
-            const halfH = charBox.height / 2;
-            expandAABBToPoint(box, charBox.x - halfW, charBox.y - halfH);
-            expandAABBToPoint(box, charBox.x + halfW, charBox.y + halfH);
-        }
-        if (!found) return null;
-        return box;
-    }
-
-    function localAABBToStageAABB(local, target) {
-        const scale = (Number.isFinite(target.size) ? target.size : 100) / 100;
-        const corners = [
-            [local.minX * scale, local.minY * scale],
-            [local.maxX * scale, local.minY * scale],
-            [local.maxX * scale, local.maxY * scale],
-            [local.minX * scale, local.maxY * scale]
-        ];
-        const rotationStyle = target.rotationStyle;
-        if (rotationStyle === 'all around' || rotationStyle === undefined) {
-            const angle = ((90 - target.direction) * Math.PI) / 180;
-            const cos = Math.cos(angle);
-            const sin = Math.sin(angle);
-            for (let i = 0; i < corners.length; i++) {
-                const [x, y] = corners[i];
-                corners[i] = [x * cos - y * sin, x * sin + y * cos];
-            }
-        } else if (rotationStyle === 'left-right' && target.direction < 0) {
-            for (let i = 0; i < corners.length; i++) {
-                corners[i][0] = -corners[i][0];
-            }
-        }
-        const box = pointsToAABB(corners);
-        return {
-            left: target.x + box.minX,
-            right: target.x + box.maxX,
-            bottom: target.y + box.minY,
-            top: target.y + box.maxY
-        };
-    }
-
-    function indexRange(startArg, endArg) {
-        let start = Math.round(startArg) - 1;
-        let end = Math.round(endArg) - 1;
-        if (end < start) {
-            const tmp = start;
-            start = end;
-            end = tmp;
-        }
-        return {
-            start,
-            end
-        };
-    }
-
-    const renderResolutionModes = ['native', '1x', '2x', '3x', '4x'];
-    let globalTextResolution = '3x';
-    let destScale = 1;
-    let lastNativeResolution = null;
-
-    function nativeResolutionScale() {
-        const canvas = runtime.renderer.canvas;
-        if (!canvas) return 1;
-        const stageWidth = runtime.stageWidth;
-        let displayWidth = canvas.clientWidth;
-        if (!(displayWidth > 0) && typeof canvas.getBoundingClientRect === 'function') {
-            displayWidth = canvas.getBoundingClientRect().width;
-        }
-        const devicePixelRatio = typeof window !== 'undefined' && window.devicePixelRatio > 0 ?
-            window.devicePixelRatio : 1;
-        const backingScale = canvas.width / stageWidth;
-        const displayScale = displayWidth > 0 ? displayWidth * devicePixelRatio / stageWidth : 0;
-        const ratio = Math.max(backingScale, displayScale);
-        return Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
-    }
-
-    function resolutionScaleForMode(mode) {
-        if (mode === 'native') return nativeResolutionScale();
-        const scale = Number.parseFloat(mode);
-        return Number.isFinite(scale) && scale > 0 ? scale : nativeResolutionScale();
-    }
-
-    function resolutionScaleForState(state) {
-        const mode = state && state.renderResolution && state.renderResolution !== 'global' ?
-            state.renderResolution : globalTextResolution;
-        return resolutionScaleForMode(mode);
-    }
-
-    function refreshNativeResolutionTargets() {
-        const current = nativeResolutionScale();
-        if (lastNativeResolution === current) return;
-        lastNativeResolution = current;
-        const globalUsesNative = globalTextResolution === 'native';
-        for (const target of runtime.targets || []) {
-            const state = target.getCustomState(stateKey);
-            if (!state || !state.visible) continue;
-            if (state.renderResolution === 'native' || ((!state.renderResolution || state.renderResolution === 'global') && globalUsesNative)) {
-                schedulePaint(target, state);
-            }
-        }
-    }
-    const glyphCache = new Map();
-    let framePinnedGlyphKeys = null;
-    let framePinnedGlyphKeysRefCount = 0;
-    const glyphMeasureCanvas = document.createElement('canvas');
-    const glyphMeasureCtx = glyphMeasureCanvas.getContext('2d', {
-        willReadFrequently: false
+      }
     });
+    return entry;
+  }
+
+  function clampImagePercent(value) {
+    if (Number.isNaN(value)) return 100;
+    return Math.min(imageSizeMax, Math.max(imageSizeMin, value));
+  }
+
+  function parseImageSizeInput(value) {
+    const text = Scratch.Cast.toString(value).trim().replace(/%$/, "").trim();
+    if (!text || text.toLowerCase() === "default") return null;
+    const number = Number(text);
+    return Number.isNaN(number) ? null : Math.round(clampImagePercent(number));
+  }
+
+  function parseImageMarkupContent(content) {
+    if (Object.prototype.hasOwnProperty.call(globalImageDictionary, content))
+      return { name: content, size: null };
+    const separator = content.lastIndexOf("=");
+    if (separator < 1) return null;
+    const name = content.slice(0, separator);
+    if (!Object.prototype.hasOwnProperty.call(globalImageDictionary, name))
+      return null;
+    return { name, size: parseImageSizeInput(content.slice(separator + 1)) };
+  }
+
+  function imageTokenForMarkup(name, size) {
+    if (!Object.prototype.hasOwnProperty.call(globalImageDictionary, name))
+      return null;
+    const key = size === null ? name : name + "\u0000" + size;
+    let token = imageTokenRegistry.get(key);
+    if (token === undefined) {
+      if (imageTokenRegistry.size >= 6400) return null;
+      token = String.fromCharCode(0xe000 + imageTokenRegistry.size);
+      imageTokenRegistry.set(key, token);
+    }
+    imageCharacterTokens.set(token, {
+      name,
+      reference: globalImageDictionary[name],
+      size,
+    });
+    requestImageCharacter(globalImageDictionary[name]);
+    return token;
+  }
+
+  function imageScaledSize(size, info) {
+    let percent = info.size;
+    if (percent === null)
+      percent = globalImageSizes.has(info.name)
+        ? globalImageSizes.get(info.name)
+        : globalDefaultImageSize;
+    return percent === 100 ? size : (size * percent) / 100;
+  }
+
+  function refreshImageTexts() {
+    for (const target of runtime.targets || []) {
+      const state = target.getCustomState(stateKey);
+      if (!state || !state.visible) continue;
+      if (
+        state.rawText.indexOf("{") === -1 &&
+        !(state.typingFullRaw && state.typingFullRaw.indexOf("{") !== -1)
+      )
+        continue;
+      state.shapeKey = null;
+      state.layout = null;
+      schedulePaint(target, state);
+    }
+  }
+
+  function refreshImageCharacterCache() {
+    for (const reference of new Set(Object.values(globalImageDictionary))) {
+      imageCharacterCache.delete(reference);
+      requestImageCharacter(reference);
+    }
+    refreshImageTexts();
+  }
+
+  function prepareImageMarkup(text) {
+    if (text.indexOf("{") === -1) return text;
+    return text.replace(imageMarkupRe, (whole, backslashes, content) => {
+      const kept = "\\".repeat(Math.floor(backslashes.length / 2));
+      const markup = whole.slice(backslashes.length);
+      if (backslashes.length % 2 === 1 || content === undefined)
+        return kept + markup;
+      const parsed = parseImageMarkupContent(content);
+      const token = parsed && imageTokenForMarkup(parsed.name, parsed.size);
+      return token ? kept + token : kept + markup;
+    });
+  }
+
+  const perf = {
+    enabled: false,
+    stats: new Map(),
+  };
+
+  function perfStart() {
+    return perf.enabled ? performance.now() : 0;
+  }
+
+  function perfRecord(name, elapsed) {
+    if (!perf.enabled) return;
+    let entry = perf.stats.get(name);
+    if (!entry) {
+      entry = {
+        count: 0,
+        total: 0,
+        max: 0,
+      };
+      perf.stats.set(name, entry);
+    }
+    entry.count++;
+    entry.total += elapsed;
+    if (elapsed > entry.max) entry.max = elapsed;
+  }
+
+  function perfEnd(name, startTime) {
+    if (!startTime) return;
+    perfRecord(name, performance.now() - startTime);
+  }
+
+  function perfReport() {
+    const report = {};
+    for (const [name, entry] of perf.stats) {
+      report[name] = {
+        count: entry.count,
+        totalMs: +entry.total.toFixed(2),
+        avgMs: +(entry.total / entry.count).toFixed(3),
+        maxMs: +entry.max.toFixed(2),
+      };
+    }
+    return report;
+  }
+
+  function runWhenIdle(callback, timeout) {
+    if (typeof requestIdleCallback === "function") {
+      requestIdleCallback(callback, {
+        timeout,
+      });
+    } else {
+      setTimeout(callback, 60);
+    }
+  }
+
+  const blockIconURI =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAAAGYktHRAD/AP8A/6C9p5MAAAAHdElNRQfqCAwUATlcnNTYAAAXWElEQVR42tWbeZBd1X3nP+fc/d33ul9v6tYugTYkIpAsEAbMADY4rkkFFw4zIYPjZVI2YyfUxKmamsnsnsQwA3YywDhVTsoeZ/EyKTvBnomNGAzGIIODoBEIEGq1ltbS3a+7X/db73rO/HHfk7pb3eoWECfzq3ol9X33vnu+3/M7v/M7v/M9gnfJbn7s5YUudwGbgV3A1cBWYC3QA/iA1bovBurAJDACHAYGgZeBI0B5/g8/fceud6Xd4p08fOv3DqC0XAj0NcBtwA3AptY189xLxYWv1VrPv5S0gA8BzwFPAH87nwwpFD/65ff8/AlYoMc3AXe2PjsBD0BKiZQSwzCQhoGUEiFE9mmDbxGglUIpRZqmpEqh0nQ2MU3gIPDd1mdo9svfrkdcMgELAL8c+CRwN7CxDdq0LCzLyoC3QF+Kaa1RaUqSpsRxTJokKKXaXx8Dvgl8FTj6Toi4pFbNA18Efh34TbJxjmma2I6DZVlIKS/lp5e0NE2Jo4goikjTtH35CPAo8KfA9NshYVkE3PLYS+i5t+4F/hNwOyBN08RxXSzLuuSevlRTShFFEVEYtolQwL5We15o3ye14kcfXjo2LNnaeb1uAZ8A/gOwWkqJ67rYjvN3DnwhIsIgIAzDdpw4DXwe+BrZrAIs7Q0XbfU88J3Avydzece2bVzPwzCMnyvw+RbHMUGzSZIkACHZkPgvwMxySFiUgHng+4AvAfcIIXBdF8d1f+69vpgppWg2m0Rh2L7058DngNJSJCyIYN6Y7wP+B3CXlBLP87Ad5x01WC9y/Z3QqbUmCALCIGgPib8EPtsmQaB56o7dFzxnLvhj55vSSdbzd0kpyfk+lmVxqaYBCRhSYhoS0zAwpDjnQUppUqVIUkWiFKlS6EskRAiB53kIIQiaTbTWd5ENid8EZvQiv3bB1VmubwH3A7/zdsC3QdumSc6xyTkWjmViSokU4oLho7Um1ZokTQmihHoY0Yxi4vNT3rItCAKajUb7zy8C/4ZWYJw/FOa0Yt64/xTwsBDCyfk+tm1fUm/kbIvOnIfv2JiGRLC46y/UIA1ESUo1CKk0mgRxckkkNBsNgiCAzAvuA77S/m42CeYiz+8lm+oc13UvCbxrmXTnfQqegyHEOdDLAT//Pts06Mnn6PRcZhpNyvXmsj3C9bx2zuC0sLzCrDxhPuGze79Ilmb+om3b5Hx/WdFeCEHR9+jJ57ANY9mAL8WCOKFUqVELwmXdr9KUWq3WTph+SJauT8N5L5CQrepm2a8Dt0spcVtBZSkzpWSgs0B/ZwFrKfB69kfM+1z8PZ5lsqqrk5788jpFGsZsDLe3sDEbswnMXtJeThY1peu6y0pyTEMyUOyg4C4wNWoAgVbZRyUaFStUqkijGJ2m6Fa4FwJM18WwDKQpESYIoRGyxVaLH0MK+jrzGIZgolJH6YuzZts2cRwThaFsYfs/wNE25vkx4JPA5vaiZikz5ALgNWgtUbEgacY0pqapj40zM3KMmTPHqY2OEDfqhNUp0jhEpylCSBDg967CLfaS6+mnuG4T+YFV+L195Pq6sXImwlAZKQJ68j5oKFXrC9US5pjruiRxjFJqcwvjv21/J2aN/U1ki4qNfj6/ZOATQjDQWaDoey3QAhVLwkqT8rHjTBw+xJnB5ygPH6JeOk1UK6OSGCUE2jDBMKD9b5IgkhiRppDGCCExbBfL7yTX3U/fFXtYtetGVuy4is61q7ByBtLUaBTjlRpTtQZL2axZ4RjZcBia7wF3AhtN01zWfN/le3TmPLQSpKGgcqrEqZ89y8mf7mP0tecJp0ukUYC2bXR3P2rr1aiuFaj1W1H5Tsh3gGGiTQuUQoRNRH0GOXYKefYkxtnjJKUzNIfOMjk0yJHH/4L8yg2suupGLrv5l+m/6ipy3T49uTxBqGkEEYi0FdUWGAqOQxRFKKU2trD+t9ke0AX8ANib832cJdzftUzWdHUhU4vpk6Mce/pxjuz7FhNDB0nCJn6hQLRqI8G6rSTrt6LXb0V39oDng2VnAc9s9bwh6fJsmomiqQXEETSq0Kgjj7+B+eoLmMOvISfHoFkHIXA6ull51U1s//An6Nt6JRMjxxgdO0Nx5y8g/cXrEI16nTBbL7wAfAgotz3gGmCnlHLJ3hcIutwC4UTIsaf/hkN/9SdMvHWAJI5Yu24d//hDt+Nf8z7+sF4kyhXBzYPjstKzuabXY1PB4mAl5fmqohZrul2DDw24vDwdc6iaIJRCxCF5S1Jbv5no6huJS2eQp45i/uxJnMMvEVSmOP6Tv2bs0PN0rLyMZnmMdR/8GGLnLtCKbHZvzSxoEAoEWLZNFEVorXe2MO9rE3Ab4JlLVHK0Bk+41A6f5OA3vszxnzxG1KhS7OrmV+76KJ/6jU/grN/Ex/afoOoYyEIXOcfhV/ot/uUai205iS2hnmq+N5Hy745FuK5FpyXpdi1oglSKXb0e6zyDfSWfWr6I7ugm7e4nvWwHG+pnuXLwCfb/6CmmJ87QmDqLm+/GL3QhYoEOLFQQEk3PEE6O4a5YgbumB4TGNE2klKRp6rUw7zNb7n8DcPHe1wIRGky98iJvfP0BJo4exLJtbr7lZn7rvs/y/vffgmFZfGb/MfaXmrByA45rc+96h99dKekyz8/beUPwa/0mUsDXJgWJgg4TZJqyJmeyu8OkFCmiRGW9WOgCywHXY6S/n9/5pVu492OH+PIffYWnnv4xYX2Gwf/5H+k7+BxmoZP6mWEaZ4/hr9rElk/+q5Y3aIQQmJbVToxuALpMsnrepnbldkFTAt0UlJ59mqG/eJDq6DG6e3r4zGc+zac+9c/p6ekB4JnxGn95fAr8IhgmpoDbC8wBP9vu6DUZBd4MICcFK2zJnmL23FioEGjWOIJ1eYuZ1OF1w6QxPsIfn6jyww+8n69fdy3f/Ob/4tFH/4hjx45z6sffBjRucRV9uz7Emtt+FadnAFVL0CpB+iamadLKIzcBm40Nd9/7S8BHDMOQCxY5NOim5OwTP+StP/sCjcnTbN++nQcffICPf/yj+L4PQKo1v/d6if1nK5DvBDfHClPz26ttuq2FCbAEDNeavDQd4hgGmztseh2BEDAVaTYXLPb0OKxyDaopjAQa3agyPlNja9Fj70CR9+zZzU3/6H3MVCocHRomSVPc4gCmm2dm6AATL/+E0Wf+hrhcoWPzdoSdVZG01g7wskm2Y2MahrEgeGKTqQMvcvRbXySYHmfvddfx0EMPsGvXVXNuHalHPH2qDLk8VkcRwxCkQtC4SI6igR+9MMhfDQ7TXexgx44r2HL5RhzTYEeHgQBSDW9UU16cjlEIyHeRNOo8fnqaezZ2YQrBjh3beeSRP2Dv3mv54hf/kFMjh6mPHkEgMLwCxa17KO7YjXQMtNRIKVFKmcDVJtl2FXIh91cGtSMnGPrGQwTTY9z6/lt58MH72bp1ywW3vlhuMhKk0DNAr+9xXdEErZlQi+fsk42AwVNjpLUapWqFH4+corR7Fze89xosw6Aca16cjjnZTMEw8QyDQBTRQZ39pTpDtZhthSxh832fT3/6N7jiim3c/4X/ynPP7Se/7hfY8qv/mo4d2zCLDsgUgZgd6LdKsr26C6O/kkRjNYa//SjTwwe58cYbePjhLy0IHuDNSkisBdgupTDhSD3BkILn6oKx5EI30MBXXzrCwZFx2qsgnaa8fuAAg6+/RS2B001FwYAP9jvc2W9yR7/Jmg4H/AJng5Sh2oWrwptuupE//bOv8bGPf5S0WqJ29ijB+Cj1Y6cIz5ZBzSFgrQn0iPkVGg2qCSPf/wajP3ucPXvew4MPPcCGDesX7c3RIM1WNCol0RavVRJONBVTsQkY/GKnZoOlIYoYma7zndeGeWT/IeJUgVKgsnW+jmLeeu0QGzZtZnPexDWyoRBqONFUVJOsgUmSUGrGC7alr6+XL3zh91g5MMDDjz7I8e95+Ks3s+nX7sMZ6J6Ntcck26WdS4AyqA0Nc/rH32Hj+rXc/8Dvc+WVOxYFH2vN6XoIqaJoCrZ1WUgJzUQTKTgawNcTwczYKIPP7udsucJEI+RcOUIpkEZGgtYE9ToyCfHzJpUY3qymDDcSxiKd1SuTBK0U1TBetE2FQp777vssh159hZ8OldnwT36bju2bQSqEPIfVN2ltUZ+7pEE1Uk49/i2MoMzn/vP9XH/9dSxlQmtwPITt0GNBlyXQSPKmwGmFlxP1mFdHy1m21nZDTfb/9r6faaGkQaqzvxUQao1vCDbmJKVE0Cx0kpRL1OOLV4fyhQLX7r2W042/xc+5rYbOQWtdWBLTkmCsxNShn/JP77qTe+65e0nwhhB0mNmivhzE/GCkiWVZOLbJJt9kT9HEMaCY8zBclzQMs95WKhs2hpGRIAQohd/Zge+6pAo8Cdd2ZblBrOBoQ/NMLSUBOtylS3XrN2zAqH2f8KmvIPK/hbl+xZzvTbJqqX0uTKUG1cOv0uOkXH/9e5e1MpRAr+9AWIEwxLRM1vgWWwoW/Y7AAJIUVvZ1s2btak68eTgD267v2U5GiBBgO2y7YgsdnoXQUIo0B6ZThIAwUdSihLA8gSM1G3Lmkm0rFotZglefgiignRW2LDaButba1lqDFqhqhHnqVVau6MLL5ZZ8Qdu2d7oInWKIlOtXdrG9YGAAsYZAgUFW5Nx19U4mz45SK5eznp8TexSrN2/kyi2XIwClod8WbM5JXpqOmYhUtloMA3pci00d7kXbpJKEk8eOo1SKObAN2dMPQs0uoNRNMllKl1YKYkly+ADO5GFSQ1Kv15ZNwDU9Pv0FjzEhGY0FqqaoJ5rpRJMoxc3dFiSC3p4ebrrtAwy+9DLjp0+TRBFohZvPs3HrVnZftQPHskhSKIWKRgprXEmu22JfKaSRSJAGO7ss1vqLD4Gg0eS5p55i8MABZNdarOvuQHS6INLZZbRJk0yTs0kphVaKdPglCKuAoDReImw0MSwTc4mhsDlvc/0Kn+9WFEeamsP1FITEFZo9BQPXEGidZXZr+vsY+OAHGC9PM1OrY5uS3s4OCvk8lhTZpCBgOlY8OxnTaWXPBkEESQw64YNr+sgZC69ca5UKzzzxJG8ceo24cw3OzvdhblyHMLMhp86X1keMDXffex2wR0oDy3LQsURXy5AmVMtlahMTHH/rLcZOnSZNEnK+vyAZphD4huSxo6NESITtYku4qdvkirykmmhKkcY3BZYE1xR0+R4rujrp6cjqipYUhAoqqcaRgg5LMpnAyVpMLW257tQYmx3N569eTbd9YfY6MznFvu//b4aHhmgW13Ny062ka/oRjmoNfz17//Bxk0yNlaQqNTFTrJ27MDZsQ01NMNOo8qyUdE+W6B55g1cGB+kfGGDn7t1cvnUrbs6b8/JbVvjc1uvy2FgJ7eVZ6dn0mfD8VMxwI6XDNljpSoSAmViTMwRSwGSo0Wh6bEmQap6eiFjjSHZ2WlzdYVKOUiabCYQBNKr8syvWcnn+QvcfO32GZ598kpMnTjKZX8/wqmtpdvtIK52Vcqi21CYBBo0Nd99rAHeitW/bFtIWyJyF0VNErOin0d1LubiWsrsSlERNneHM8WFGT51Gpyn5jgJWq4BqS8FlBYcnzsww0whJpcFwJBiup4QK9nZbrLAFg9WU58sxq1wD3xQ8X054fSZibc7EloKhasLhRko1yUgJU02pPA2VSd43UOCB3aspmOfdX6Upr79ykP/7gx8wXpqgVLiMoXXXEvXkkJaaswEYxzFxFNGKfV8yNtx9b4OsPrbWMAxM02xVlDRCKoSpsyWk71POryb1VuCmEc2J05wcHubMyRFQipzvYzsOq3MWHY7JkyfGqdWbNL1OAAqWZE+nyZlA8+xUTJhqVrkGSsGhasxEIuh3DQYcwdlmwkQzYSrWDNcTJksl1MQom3OCR65bz/ZZ0b9SLvP8Mz/hhWefo9KMOdWzkxPrdpMUHcQ88ADheWnNQeARY8Pd9wbANuB6hFi4HC5AGBptQ1joRq/YQmr4yEaZ6uQox48e5ehbQ5CmeF6OPQNFiq7F/vEqYaIgaOBKUKbN4ExMI05QStNjGwgEb1YjEiGoJ5oVjsFkAuPNBLRGBU3UxFm2dHl8+b0buHlFPuvJMOTNV1/jqR/uY3joCA2zg2P9ezizdhuqQyLMCxdgSimC8+P/28D32lXh24G/FlJ6hUJhyR2hXr9Ap5FDj0/hnXyV/OQQRmMSyzQodnWzcvUqVm/cyNNxjoeOTHO8kWQlrWIf+B2twiWsK7j0eQYvV9IsMscJedciSVKCRgNq0xA1uaHH4b/vXc97ujzCRpMzJ0/y6uAgJ44dI0ig1ruFE33bme4oIF0FcuEiRBRF1Gs1yDSHHwb2XVAW9zwP1/MuSoBlGKzpLmJLi7ihYbKMN/I63vhbeHEFFQdYlkXez3PKyjOocpywOhh1O5nu6CdGkhgm2iuAZWUJkVZQmYEkypKd+gwrRMxHNvbwL9bn8RsznDl1mpMnTjA9OUmiJUF+gJlVV1HqWcWEDsBIF1dVaE2tXm+P/wvK4mUy9eXeKIqwHeei1eE4TSlVa6zq6sQpCFSum6D3BprTO7FKZ/DG38KpnCGu1ihS4VYhCBHUhMXUWYfIzlEzbKpeEZ3roGZ7EIdQm8FBY8cBbhKy3VVsOvImz/1simazmeURpkvUfTmNgW1EfauJfJtKY/rccnoxS9KUJD63evxuCzMLbo15uRyue/E0E7L9ub7OfEa6BqUEaQyqniAqFazyGE5lDKM2gWhMIcMqlk7xbKuVj2fClaiVmCilssqtYaCUJlIKwy2QmB6h10VQGCDqWYPu7ccoWGhDMTozQy1ceru8XqsRZb0/Z2tMwBxtwO8Dv2sYBvlCYUm1pxCCvg4/26ic623ZbnAMKtboMIFmgKzPIMMAIwkxkxCiJsQhQivaIlhhOQjbJTVsYstF+50oL4/2XIRrYthgGJoUzdhMlZlGc0nwcRxTr9Xawe8LtDZHn75j1wW7w18F7krTdHMYBEsuhrTWTFTqoKE7nztXVBGtWUMagAM6b4IqoHQBrQSJ1sSqFQuVPq8LEIDMqsJIEFIgpcaQ2VY5IvOYRCnGZmrLAj8v8zvSwnjOTMgk56398qNkQsM/CMNQtgXPFzOlNaVqnUQpegs+ppRzdQ6i5WaGJptbFojQswmY8/3cewUQJAnjM8tXiYRhSJyNfdXCdrSN+dwrYWGJjGma+Pn8soXPOcemr+CTc5avKVqOiRbRlWbIRLVOlCxPMJUkCfVarZ36LiiRWUwlthf4DrDadhxyudyyJCmaTC7TmXMp+h6OaS5bHbYocKAZxZRrDapBuKQYom1KKeq1WltCexr4CC2R1HJUYi+QCY8fjsLQaStEl9PgVCmmag2qzZCC51BwHVzbyrSBs4ha7Pn294lSNKOYSiOgHkYkSi1bOKm1ptFozNYPf54FFGKz33nOFhJKCiFwPW9ZU+OchpDVCx3LJGfbuLaJbRoYbbFk6/UajVJZ4SRMEppRTDOKiZKseHEpitE2+Fm64eULJRcgoZMscNzzdkloE9F+mSEFUkhkWyqrzxOQKoXS+pJlshcB/+e0pLILgYdFhoDUCiUkrQc/Bzha67uajQZaqWXL5xZiOVWalBTSecF/qV5ZwpRSNBqNdqoLmVj6c23wYpGBd8lyecikZ57nLbyf+PdgSZLQPD/m4Z3K5RchYc6BCaMlQrwUGe27bVprwjAkDIL2VPfuHZhYhIQ5R2aEEFi2zXJFle+mxXFMEASzFzjv/pGZti11aEpKiW3b2I7zd0qE1po0TQmDoC1ygEUOTS12QOJtEdC2pY7NtVVmlm1jmua7dqRGKUWSJERRRHIeOPy8js1dhARY4OCkEALZqi+apnnJhydnH5pMkoQkSWbX8uHv6+DkEkQseHQWzh+fbX/EfDK0zkC3gLdL1/PS3n8YR2dn29s9PL1M+4d9eHq+/f96fP7/AVA/+mtM7QhMAAAAJXRFWHRkYXRlOmNyZWF0ZQAyMDI2LTA4LTEyVDIwOjAxOjQ1KzAwOjAwrxRBGQAAACV0RVh0ZGF0ZTptb2RpZnkAMjAyNi0wOC0xMlQyMDowMTo0NSswMDowMN5J+aUAAAAodEVYdGRhdGU6dGltZXN0YW1wADIwMjYtMDgtMTJUMjA6MDE6NTcrMDA6MDDSacnNAAAAAElFTkSuQmCC";
+
+  const colorPrimary = "#17B9C7";
+  const colorSecondary = "#149DA9";
+  const colorTertiary = "#0F808A";
+
+  const wipeDirectionBottomUp = "bottom-up";
+  const wipeDirectionLeftRight = "left-right";
+  const wipeDirectionUpDown = "up-down";
+  const wipeDirectionRightLeft = "right-left";
+
+  const maskTilingDefault = "repeat";
+  const maskTilingModes = {
+    repeat: [0, 0],
+    mirror: [1, 1],
+    "stretch edges": [2, 2],
+    none: [3, 3],
+    "repeat horizontally only": [0, 3],
+    "repeat vertically only": [3, 0],
+    "mirror horizontally only": [1, 3],
+    "mirror vertically only": [3, 1],
+    "repeat horizontally, mirror vertically": [0, 1],
+    "mirror horizontally, repeat vertically": [1, 0],
+    "repeat horizontally, stretch vertically": [0, 2],
+    "stretch horizontally, repeat vertically": [2, 0],
+  };
+  const maskTilingNames = Object.keys(maskTilingModes);
+
+  function resolveMaskTiling(state) {
+    const key = state ? state.maskTiling : null;
+    if (key && Object.prototype.hasOwnProperty.call(maskTilingModes, key))
+      return maskTilingModes[key];
+    return maskTilingModes[maskTilingDefault];
+  }
+
+  function clampPercent(value) {
+    return Math.max(0, Math.min(100, value));
+  }
+
+  function clampPercentToUnit(value) {
+    return clampPercent(value) / 100;
+  }
+
+  const gradientTypeLinear = "linear";
+  const gradientTypeRadial = "radial";
+  const gradientTypeConic = "conic";
+
+  /* stolen from PM's animated text extension code :3 */
+  const sansSerifId = "Sans Serif";
+  const serifId = "Serif";
+  const handwritingId = "Handwriting";
+  const markerId = "Marker";
+  const curlyId = "Curly";
+  const pixelId = "Pixel";
+
+  const playfulId = "Playful";
+  const bubblyId = "Bubbly";
+  const bitsAndBytesId = "Bits and Bytes";
+  const technologicalId = "Technological";
+  const arcadeId = "Arcade";
+  const archivoId = "Archivo";
+  const archivoBlackId = "Archivo Black";
+  const scratchId = "Scratch";
+
+  const randomId = "Random";
+
+  const fontIds = [
+    sansSerifId,
+    serifId,
+    handwritingId,
+    markerId,
+    curlyId,
+    pixelId,
+    playfulId,
+    bubblyId,
+    arcadeId,
+    bitsAndBytesId,
+    technologicalId,
+    scratchId,
+    archivoId,
+    archivoBlackId,
+  ];
+
+  const languageFonts = [
+    {
+      id: "Chinese",
+      text: "\u4E2D\u6587",
+      lang: "zh-Hans",
+      probes: ["\u4EEC", "\u56FD"],
+    },
+    {
+      id: "Japanese",
+      text: "\u65E5\u672C\u8A9E",
+      lang: "ja",
+      probes: ["\u3042", "\u30A2"],
+    },
+    {
+      id: "Korean",
+      text: "\uD55C\uAD6D\uC5B4",
+      lang: "ko",
+      probes: ["\uD55C", "\uAD6D"],
+    },
+  ];
+
+  function availableBuiltInFontIds() {
+    return fontIds.filter((id) => documentHasFontFace(id));
+  }
+
+  // in case the rendering screws up:
+  const fontFallbacks = {
+    [sansSerifId]: "sans-serif",
+    [serifId]: "serif",
+    [handwritingId]: "cursive",
+    [markerId]: "fantasy",
+    [curlyId]: "cursive",
+    [pixelId]: "monospace",
+    [playfulId]: "cursive",
+    [bubblyId]: "cursive",
+    [bitsAndBytesId]: "monospace",
+    [technologicalId]: "sans-serif",
+    [arcadeId]: "monospace",
+    [archivoId]: "sans-serif",
+    [archivoBlackId]: "sans-serif",
+    [scratchId]: "sans-serif",
+  };
+
+  const emojiFontStack =
+    '"Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"';
+
+  function cssFontFamily(fontId) {
+    const fallback = fontFallbacks[fontId] || "sans-serif";
+    return `"${fontId}", ${emojiFontStack}, ${fallback}`;
+  }
+
+  const canvasLanguageSupported =
+    typeof CanvasRenderingContext2D !== "undefined" &&
+    "lang" in CanvasRenderingContext2D.prototype;
+
+  function languageFontById(fontId) {
+    for (const font of languageFonts) {
+      if (font.id === fontId) return font;
+    }
+    return null;
+  }
+
+  function languageForFontCss(css) {
+    const match = /^"([^"]*)"/.exec(css);
+    const font = match ? languageFontById(match[1]) : null;
+    return font ? font.lang : "inherit";
+  }
+
+  function applyCanvasLanguage(ctx, css) {
+    if (!canvasLanguageSupported) return;
+    const lang = languageForFontCss(css);
+    if (ctx.lang !== lang) ctx.lang = lang;
+  }
+
+  const languageFontAvailability = new Map();
+
+  function languageFontAvailable(font) {
+    const cached = languageFontAvailability.get(font.id);
+    if (cached !== undefined) return cached;
+    let available = false;
     try {
-        glyphMeasureCtx.textRendering = 'optimizeLegibility';
-    } catch (e) {}
-
-    const glyphCacheLimit = 2000;
-    const glyphCacheByteLimit = 192 * 1024 * 1024;
-    let glyphCacheBytes = 0;
-    const tintCacheLimit = 512;
-
-    const glyphShapeCanvasPool = [];
-    const tintedCanvasPool = [];
-    const stencilCanvasPool = [];
-    const genericPoolLimit = 256;
-
-    function acquirePooledCanvas(pool, w, h) {
-        const canvas = pool.pop() || document.createElement('canvas');
-        if (canvas.width !== w) canvas.width = w;
-        if (canvas.height !== h) canvas.height = h;
-        return canvas;
+      const size = 48;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      const css = cssFontFamily(font.id);
+      const draw = (char) => {
+        ctx.clearRect(0, 0, size, size);
+        ctx.font = `32px ${css}`;
+        ctx.textBaseline = "alphabetic";
+        ctx.fillStyle = "#000000";
+        applyCanvasLanguage(ctx, css);
+        ctx.fillText(char, 4, 36);
+        return ctx.getImageData(0, 0, size, size).data;
+      };
+      const first = draw(font.probes[0]);
+      const second = draw(font.probes[1]);
+      let inked = false;
+      let differs = false;
+      for (let i = 3; i < first.length; i += 4) {
+        if (first[i] !== 0 || second[i] !== 0) inked = true;
+        if (first[i] !== second[i]) differs = true;
+      }
+      available = inked && differs;
+    } catch (e) {
+      available = false;
     }
+    languageFontAvailability.set(font.id, available);
+    return available;
+  }
 
-    function releasePooledCanvas(pool, canvas) {
-        if (!canvas) return;
-        if (typeof ImageBitmap !== 'undefined' && canvas instanceof ImageBitmap) {
-            canvas.close();
-            return;
-        }
-        if (pool.length < genericPoolLimit) pool.push(canvas);
-    }
+  const emojiCharRe =
+    /\p{Extended_Pictographic}|\p{Emoji_Presentation}|\p{Regional_Indicator}|[#*0-9]\uFE0F?\u20E3/u;
 
-    function glyphCacheKey(char, fontFamily, size, weight, style, scale = destScale) {
-        return char + '\u0001' + fontFamily + '\u0001' + size + '\u0001' +
-            weight + '\u0001' + style + '\u0001' + scale;
-    }
+  function isEmojiChar(char) {
+    if (!char) return false;
+    emojiCharRe.lastIndex = 0;
+    return emojiCharRe.test(char);
+  }
 
-    function computeGlyphBox(m, px, isColorGlyph) {
-        const fontAscent = typeof m.fontBoundingBoxAscent === 'number' ? m.fontBoundingBoxAscent : null;
-        const fontDescent = typeof m.fontBoundingBoxDescent === 'number' ? m.fontBoundingBoxDescent : null;
-        const ascent = Math.ceil(fontAscent ?? m.actualBoundingBoxAscent ?? (px * 0.9));
-        const descent = Math.ceil(fontDescent ?? m.actualBoundingBoxDescent ?? (px * 0.3));
-        const leftBearing = isColorGlyph ? 0 : Math.ceil(Math.max(0, m.actualBoundingBoxLeft || 0));
-        const rightBearing = isColorGlyph ? Math.ceil(Math.max(m.width || 0, 1)) : Math.ceil(Math.max(
-            m.actualBoundingBoxRight || 0,
-            m.width || 0
-        ));
-        const inkAscent = isColorGlyph ? 0 : Math.max(0, m.actualBoundingBoxAscent || 0);
-        const inkDescent = isColorGlyph ? 0 : Math.max(0, m.actualBoundingBoxDescent || 0);
-        const overshoot = Math.max(0, inkAscent - ascent, inkDescent - descent);
-        const pad = Math.max(2, Math.round(px * (isColorGlyph ? 0.35 : 0.15) + overshoot));
-        return {
-            ascent,
-            descent,
-            leftBearing,
-            rightBearing,
-            pad,
-            canvasW: Math.max(1, leftBearing + rightBearing + pad * 2),
-            canvasH: Math.max(1, ascent + descent + pad * 2),
-            baselineX: pad + leftBearing,
-            baselineY: pad + ascent,
-            advance: m.width
-        };
-    }
+  function randomFontOtherThan(currentFont) {
+    const others = availableBuiltInFontIds().filter((id) => id !== currentFont);
+    return others.length
+      ? others[Math.floor(Math.random() * others.length)]
+      : currentFont;
+  }
 
-    function buildGlyphShape(canvas, box, isColorGlyph, scale = destScale) {
-        return {
-            canvas,
-            tinted: new Map(),
-            shadows: new Map(),
-            blurred: new Map(),
-            advance: box.advance / scale,
-            baselineOriginXEm: box.baselineX / scale,
-            baselineOriginYEm: box.baselineY / scale,
-            fontAscentEm: box.ascent / scale,
-            fontDescentEm: box.descent / scale,
-            isColorGlyph,
-            bytes: canvas.width * canvas.height * 4
-        };
-    }
+  function buildFontMenuItems() {
+    const builtIns = [
+      {
+        text: "Sans Serif",
+        value: sansSerifId,
+      },
+      {
+        text: "Serif",
+        value: serifId,
+      },
+      {
+        text: "Handwriting",
+        value: handwritingId,
+      },
+      {
+        text: "Marker",
+        value: markerId,
+      },
+      {
+        text: "Curly",
+        value: curlyId,
+      },
+      {
+        text: "Pixel",
+        value: pixelId,
+      },
+      {
+        text: "Playful",
+        value: playfulId,
+      },
+      {
+        text: "Bubbly",
+        value: bubblyId,
+      },
+      {
+        text: "Arcade",
+        value: arcadeId,
+      },
+      {
+        text: "Bits and Bytes",
+        value: bitsAndBytesId,
+      },
+      {
+        text: "Technological",
+        value: technologicalId,
+      },
+      {
+        text: "Scratch",
+        value: scratchId,
+      },
+      {
+        text: "Archivo",
+        value: archivoId,
+      },
+      {
+        text: "Archivo Black",
+        value: archivoBlackId,
+      },
+    ].filter((font) => documentHasFontFace(font.value));
 
-    function rasterizeGlyph(char, fontFamily, size, weight, style) {
-        const startTime = perfStart();
-        const px = Math.max(1, Math.round(size * destScale));
-        const fontStr = `${style} ${weight} ${px}px ${fontFamily}`;
-        const isColorGlyph = isEmojiChar(char);
+    const languageItems = languageFonts
+      .filter((font) => languageFontAvailable(font))
+      .map((font) => ({
+        text: font.text,
+        value: font.id,
+      }));
 
-        glyphMeasureCtx.font = fontStr;
-        glyphMeasureCtx.textBaseline = 'alphabetic';
-        const box = computeGlyphBox(glyphMeasureCtx.measureText(char), px, isColorGlyph);
-
-        const canvas = acquirePooledCanvas(glyphShapeCanvasPool, box.canvasW, box.canvasH);
-        const ctx = canvas.getContext('2d');
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.font = fontStr;
-        ctx.textBaseline = 'alphabetic';
-        ctx.fillStyle = '#ffffff';
-        try {
-            ctx.textRendering = 'optimizeLegibility';
-        } catch (e) {}
-        ctx.fillText(char, box.baselineX, box.baselineY);
-
-        const shape = buildGlyphShape(canvas, box, isColorGlyph);
-        perfEnd('glyph.rasterize.main', startTime);
-        return shape;
-    }
-
-    function evictGLTextureForShape(shape) {
-        if (glCompositorInstance) glCompositorInstance.evictGlyphTexture(shape);
-    }
-
-    function releaseGlyphOwnedCanvases(shape) {
-        releasePooledCanvas(glyphShapeCanvasPool, shape.canvas);
-        if (shape.tinted) {
-            for (const tintedCanvas of shape.tinted.values()) {
-                releasePooledCanvas(tintedCanvasPool, tintedCanvas);
-            }
-        }
-        if (shape.blurred) {
-            for (const blurredEntry of shape.blurred.values()) {
-                releasePooledCanvas(tintedCanvasPool, blurredEntry.canvas);
-                evictGLTextureForShape(blurredEntry);
-            }
-        }
-        const stencil = maskGlyphStencilCache.get(shape);
-        if (stencil) {
-            maskGlyphStencilCache.delete(shape);
-            releasePooledCanvas(stencilCanvasPool, stencil);
-        }
-        evictGLTextureForShape(shape);
-    }
-
-    function pinGlyphKeysForFrame(keys) {
-        if (!framePinnedGlyphKeys) framePinnedGlyphKeys = new Map();
-        for (const key of keys) {
-            framePinnedGlyphKeys.set(key, (framePinnedGlyphKeys.get(key) || 0) + 1);
-        }
-        framePinnedGlyphKeysRefCount++;
-        return keys;
-    }
-
-    function unpinGlyphKeysForFrame(keys) {
-        if (framePinnedGlyphKeys) {
-            for (const key of keys) {
-                const count = framePinnedGlyphKeys.get(key) || 0;
-                if (count <= 1) {
-                    framePinnedGlyphKeys.delete(key);
-                } else {
-                    framePinnedGlyphKeys.set(key, count - 1);
-                }
-            }
-        }
-        framePinnedGlyphKeysRefCount--;
-        if (framePinnedGlyphKeysRefCount <= 0) {
-            framePinnedGlyphKeysRefCount = 0;
-            framePinnedGlyphKeys = null;
-        }
-    }
-
-    function removeGlyphShape(key) {
-        const shape = glyphCache.get(key);
-        glyphCache.delete(key);
-        if (shape) {
-            glyphCacheBytes -= shape.bytes || 0;
-            releaseGlyphOwnedCanvases(shape);
-        }
-    }
-
-    function makeRoomInGlyphCache() {
-        while (glyphCache.size >= glyphCacheLimit || glyphCacheBytes > glyphCacheByteLimit) {
-            let evictedKey;
-            for (const candidateKey of glyphCache.keys()) {
-                if (!framePinnedGlyphKeys || !framePinnedGlyphKeys.has(candidateKey)) {
-                    evictedKey = candidateKey;
-                    break;
-                }
-            }
-            if (evictedKey === undefined) return;
-            removeGlyphShape(evictedKey);
-        }
-    }
-
-    function getGlyphShape(char, fontFamily, size, weight, style) {
-        const key = glyphCacheKey(char, fontFamily, size, weight, style);
-        let entry = glyphCache.get(key);
-        if (!entry) {
-            makeRoomInGlyphCache();
-            entry = rasterizeGlyph(char, fontFamily, size, weight, style);
-            glyphCache.set(key, entry);
-            glyphCacheBytes += entry.bytes;
-        }
-        return entry;
-    }
-
-    function glyphWorkerMain() {
-        const measureCtx = new OffscreenCanvas(1, 1).getContext('2d');
-        const rasterCanvas = new OffscreenCanvas(1, 1);
-        const rasterCtx = rasterCanvas.getContext('2d');
-        const genericFamilies = ['serif', 'sans-serif', 'monospace'];
-        const probeText = 'AaBbGgQqWwZz01@#';
-        try {
-            measureCtx.textRendering = 'optimizeLegibility';
-        } catch (e) {}
-
-        function primaryFamily(css) {
-            const match = /^"[^"]*"/.exec(css);
-            return match ? match[0] : css;
-        }
-
-        function probeWidth(family) {
-            measureCtx.font = '16px ' + family;
-            return measureCtx.measureText(probeText).width;
-        }
-
-        function fontIsRendering(id) {
-            const quoted = '"' + id + '"';
-            for (const generic of genericFamilies) {
-                if (Math.abs(probeWidth(quoted + ', ' + generic) - probeWidth(generic)) > 0.5) return true;
-            }
-            return false;
-        }
-
-        async function registerFont(message) {
-            let added = 0;
-            for (const face of message.faces) {
-                try {
-                    const fontFace = new FontFace(message.id, face.src, {
-                        weight: face.weight,
-                        style: face.style,
-                        stretch: face.stretch,
-                        unicodeRange: face.unicodeRange
-                    });
-                    fontFace.loaded.catch(() => {});
-                    self.fonts.add(fontFace);
-                    added++;
-                } catch (e) {}
-            }
-            let ok = false;
-            if (message.faces.length === 0) {
-                ok = fontIsRendering(message.id);
-            } else if (added > 0) {
-                const spec = '16px "' + message.id + '"';
-                try {
-                    await self.fonts.load(spec, 'M');
-                } catch (e) {}
-                ok = self.fonts.check(spec, 'M') && fontIsRendering(message.id);
-            }
-            self.postMessage({
-                t: 'fontStatus',
-                id: message.id,
-                ok
-            });
-        }
-
-        async function rasterBatch(message) {
-            const startedAt = performance.now();
-            const results = [];
-            const transfer = [];
-            try {
-                const loads = new Map();
-                for (const item of message.items) {
-                    const spec = item.style + ' ' + item.weight + ' 16px ' + primaryFamily(item.css);
-                    loads.set(spec, (loads.get(spec) || '') + item.char);
-                }
-                const failedSpecs = new Set();
-                await Promise.all(Array.from(loads, async ([spec, chars]) => {
-                    try {
-                        await self.fonts.load(spec, chars);
-                    } catch (e) {
-                        failedSpecs.add(spec);
-                    }
-                }));
-                for (const item of message.items) {
-                    const spec = item.style + ' ' + item.weight + ' 16px ' + primaryFamily(item.css);
-                    if (failedSpecs.has(spec)) {
-                        results.push({
-                            key: item.key,
-                            failed: true
-                        });
-                        continue;
-                    }
-                    const fontStr = item.style + ' ' + item.weight + ' ' + item.px + 'px ' + item.css;
-                    measureCtx.font = fontStr;
-                    measureCtx.textBaseline = 'alphabetic';
-                    const box = computeGlyphBox(measureCtx.measureText(item.char), item.px, false);
-                    rasterCanvas.width = box.canvasW;
-                    rasterCanvas.height = box.canvasH;
-                    rasterCtx.font = fontStr;
-                    rasterCtx.textBaseline = 'alphabetic';
-                    rasterCtx.fillStyle = '#ffffff';
-                    try {
-                        rasterCtx.textRendering = 'optimizeLegibility';
-                    } catch (e) {}
-                    rasterCtx.fillText(item.char, box.baselineX, box.baselineY);
-                    const bitmap = rasterCanvas.transferToImageBitmap();
-                    results.push({
-                        key: item.key,
-                        bitmap,
-                        box,
-                        scale: item.scale
-                    });
-                    transfer.push(bitmap);
-                }
-            } catch (e) {
-                results.length = 0;
-                transfer.length = 0;
-                for (const item of message.items) {
-                    results.push({
-                        key: item.key,
-                        failed: true
-                    });
-                }
-            }
-            self.postMessage({
-                t: 'rastered',
-                id: message.id,
-                results,
-                elapsed: performance.now() - startedAt
-            }, transfer);
-        }
-
-        self.onmessage = event => {
-            const message = event.data;
-            if (!message) return;
-            if (message.t === 'font') registerFont(message);
-            else if (message.t === 'raster') rasterBatch(message);
-        };
-
-        self.postMessage({
-            t: 'ready',
-            supported: typeof self.fonts !== 'undefined' && typeof FontFace === 'function'
+    const customFonts = [];
+    Array.from(document.fonts).forEach((face) => {
+      const family = faceFamilyName(face);
+      if (
+        !fontIds.includes(family) &&
+        !languageFontById(family) &&
+        !customFonts.some((f) => f.value === family) &&
+        isTextFontFamily(family)
+      ) {
+        customFonts.push({
+          text: family,
+          value: family,
         });
-    }
-
-    const glyphWorkerBatchMin = 24;
-    const glyphWorkerChunk = 96;
-    const glyphWorkerChunkCost = 1500000;
-    const glyphWorkerCostMin = 270000;
-    const glyphWorkerMaxDeferrals = 3;
-    const glyphWorkerAnimationGapMs = 250;
-    const glyphWorkerTimeoutMs = 10000;
-    const glyphWorkerFailedKeyLimit = 4000;
-
-    const glyphWorker = {
-        worker: null,
-        url: null,
-        readyTimer: null,
-        enabled: true,
-        ready: false,
-        failed: false,
-        failReason: null,
-        nextBatchId: 1,
-        batches: new Map(),
-        pendingKeys: new Set(),
-        failedKeys: new Set(),
-        fontStates: new Map(),
-        waiters: new Map(),
-        prewarmed: false
-    };
-
-    function glyphWorkerUsable() {
-        return glyphWorker.enabled && glyphWorker.ready && !glyphWorker.failed;
-    }
-
-    function fontIdFromCss(css) {
-        const match = /^"([^"]*)"/.exec(css);
-        return match ? match[1] : null;
-    }
-
-    function glyphWorkerHasFont(css) {
-        const id = fontIdFromCss(css);
-        return id !== null && glyphWorker.fontStates.get(id) === 'ready';
-    }
-
-    function normalizeFontFamilyName(value) {
-        return Scratch.Cast.toString(value || '').trim().replace(/^["']|["']$/g, '').toLowerCase();
-    }
-
-    function absoluteFontSource(src, baseHref) {
-        return src.replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)/g, (whole, doubleQuoted, singleQuoted, bare) => {
-            const raw = doubleQuoted !== undefined ? doubleQuoted : (singleQuoted !== undefined ? singleQuoted : bare);
-            try {
-                return 'url("' + new URL(raw, baseHref).href + '")';
-            } catch (e) {
-                return whole;
-            }
-        });
-    }
-
-    function collectFontFaceDescriptors(fontId) {
-        const wanted = normalizeFontFamilyName(fontId);
-        const faces = [];
-        const visited = new Set();
-        const visitRules = (rules, baseHref) => {
-            for (let i = 0; i < rules.length; i++) {
-                const rule = rules[i];
-                if (typeof CSSFontFaceRule !== 'undefined' && rule instanceof CSSFontFaceRule) {
-                    const style = rule.style;
-                    if (normalizeFontFamilyName(style.getPropertyValue('font-family')) !== wanted) continue;
-                    const faceSrc = style.getPropertyValue('src');
-                    if (!faceSrc) continue;
-                    faces.push({
-                        src: absoluteFontSource(faceSrc, baseHref),
-                        weight: style.getPropertyValue('font-weight') || 'normal',
-                        style: style.getPropertyValue('font-style') || 'normal',
-                        stretch: style.getPropertyValue('font-stretch') || 'normal',
-                        unicodeRange: style.getPropertyValue('unicode-range') || 'U+0-10FFFF'
-                    });
-                } else if (typeof CSSImportRule !== 'undefined' && rule instanceof CSSImportRule) {
-                    if (rule.styleSheet) visitSheet(rule.styleSheet);
-                } else if (rule.cssRules) {
-                    visitRules(rule.cssRules, baseHref);
-                }
-            }
-        };
-        const visitSheet = sheet => {
-            if (!sheet || visited.has(sheet)) return;
-            visited.add(sheet);
-            let rules = null;
-            try {
-                rules = sheet.cssRules;
-            } catch (e) {
-                return;
-            }
-            if (rules) visitRules(rules, sheet.href || document.baseURI);
-        };
-        for (const sheet of Array.from(document.styleSheets)) visitSheet(sheet);
-        if (document.adoptedStyleSheets) {
-            for (const sheet of Array.from(document.adoptedStyleSheets)) visitSheet(sheet);
-        }
-        return faces;
-    }
-
-    function documentHasFontFace(fontId) {
-        const wanted = normalizeFontFamilyName(fontId);
-        try {
-            return Array.from(document.fonts).some(face => normalizeFontFamilyName(face.family) === wanted);
-        } catch (e) {
-            return true;
-        }
-    }
-
-    function registerWorkerFont(fontId) {
-        if (!glyphWorkerUsable() || glyphWorker.fontStates.has(fontId)) return;
-        const faces = collectFontFaceDescriptors(fontId);
-        if (!faces.length && documentHasFontFace(fontId)) {
-            glyphWorker.fontStates.set(fontId, 'unavailable');
-            return;
-        }
-        glyphWorker.fontStates.set(fontId, 'pending');
-        glyphWorker.worker.postMessage({
-            t: 'font',
-            id: fontId,
-            faces
-        });
-    }
-
-    function releaseGlyphWorkerResources() {
-        clearTimeout(glyphWorker.readyTimer);
-        glyphWorker.readyTimer = null;
-        for (const batch of glyphWorker.batches.values()) clearTimeout(batch.timer);
-        glyphWorker.batches.clear();
-        glyphWorker.pendingKeys.clear();
-        if (glyphWorker.worker) {
-            glyphWorker.worker.onmessage = null;
-            glyphWorker.worker.onerror = null;
-            glyphWorker.worker.onmessageerror = null;
-            glyphWorker.worker.terminate();
-            glyphWorker.worker = null;
-        }
-        if (glyphWorker.url) {
-            URL.revokeObjectURL(glyphWorker.url);
-            glyphWorker.url = null;
-        }
-    }
-
-    function flushAllGlyphWaiters() {
-        const targets = Array.from(glyphWorker.waiters.keys());
-        glyphWorker.waiters.clear();
-        for (const target of targets) scheduleRender(target);
-    }
-
-    function failGlyphWorker(reason) {
-        glyphWorker.failed = true;
-        glyphWorker.ready = false;
-        glyphWorker.failReason = reason;
-        glyphWorker.fontStates.clear();
-        releaseGlyphWorkerResources();
-        flushAllGlyphWaiters();
-    }
-
-    function destroyGlyphWorker() {
-        glyphWorker.enabled = false;
-        glyphWorker.ready = false;
-        glyphWorker.fontStates.clear();
-        releaseGlyphWorkerResources();
-        glyphWorker.waiters.clear();
-    }
-
-    function resolveGlyphWaiters(keys) {
-        for (const [target, needed] of glyphWorker.waiters) {
-            for (const key of keys) needed.delete(key);
-            if (!needed.size) {
-                glyphWorker.waiters.delete(target);
-                scheduleRender(target);
-            }
-        }
-    }
-
-    function insertGlyphShape(key, shape) {
-        makeRoomInGlyphCache();
-        glyphCache.set(key, shape);
-        glyphCacheBytes += shape.bytes;
-    }
-
-    const glyphUploadBudgetMs = 4;
-    const glyphUploadQueue = [];
-    let glyphUploadScheduled = false;
-
-    function pumpGlyphUploads() {
-        glyphUploadScheduled = false;
-        const startTime = perfStart();
-        const compositor = getGLCompositor();
-        const deadline = performance.now() + glyphUploadBudgetMs;
-        const doneKeys = [];
-        while (glyphUploadQueue.length) {
-            const entry = glyphUploadQueue.shift();
-            if (compositor && glyphCache.get(entry.key) === entry.shape) compositor.getGlyphTexture(entry.shape);
-            doneKeys.push(entry.key);
-            if (performance.now() >= deadline) break;
-        }
-        perfEnd('glyph.upload', startTime);
-        resolveGlyphWaiters(doneKeys);
-        if (glyphUploadQueue.length) scheduleGlyphUploads();
-    }
-
-    function scheduleGlyphUploads() {
-        if (glyphUploadScheduled) return;
-        glyphUploadScheduled = true;
-        requestAnimationFrame(pumpGlyphUploads);
-    }
-
-    function receiveWorkerGlyphs(message) {
-        const batch = glyphWorker.batches.get(message.id);
-        if (!batch) {
-            for (const result of message.results) {
-                if (result.bitmap) result.bitmap.close();
-            }
-            return;
-        }
-        clearTimeout(batch.timer);
-        glyphWorker.batches.delete(message.id);
-        perfEnd('glyph.worker.roundtrip', batch.startedAt);
-        perfRecord('glyph.worker.raster', message.elapsed);
-        const immediateKeys = [];
-        let queued = false;
-        for (const result of message.results) {
-            glyphWorker.pendingKeys.delete(result.key);
-            if (result.failed || !result.bitmap) {
-                if (glyphWorker.failedKeys.size >= glyphWorkerFailedKeyLimit) glyphWorker.failedKeys.clear();
-                glyphWorker.failedKeys.add(result.key);
-                immediateKeys.push(result.key);
-                continue;
-            }
-            if (glyphCache.has(result.key)) {
-                result.bitmap.close();
-                immediateKeys.push(result.key);
-                continue;
-            }
-            const shape = buildGlyphShape(result.bitmap, result.box, false, result.scale);
-            insertGlyphShape(result.key, shape);
-            glyphUploadQueue.push({
-                key: result.key,
-                shape
-            });
-            queued = true;
-        }
-        if (queued) scheduleGlyphUploads();
-        if (immediateKeys.length) resolveGlyphWaiters(immediateKeys);
-    }
-
-    function onGlyphWorkerMessage(event) {
-        const message = event.data;
-        if (!message) return;
-        if (message.t === 'ready') {
-            clearTimeout(glyphWorker.readyTimer);
-            glyphWorker.readyTimer = null;
-            if (!message.supported) {
-                failGlyphWorker('no-font-api');
-                return;
-            }
-            glyphWorker.ready = true;
-            for (const fontId of loadedDocumentFonts) registerWorkerFont(fontId);
-        } else if (message.t === 'fontStatus') {
-            glyphWorker.fontStates.set(message.id, message.ok ? 'ready' : 'unavailable');
-            if (message.ok && message.id === defaultBaseStyle().font) prewarmDefaultGlyphs();
-        } else if (message.t === 'rastered') {
-            receiveWorkerGlyphs(message);
-        }
-    }
-
-    function startGlyphWorker() {
-        if (glyphWorker.worker || glyphWorker.failed) return;
-        if (typeof Worker !== 'function' || typeof OffscreenCanvas !== 'function' || typeof Blob !== 'function' ||
-            typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-            failGlyphWorker('unsupported');
-            return;
-        }
-        try {
-            const source = computeGlyphBox.toString() + '\n(' + glyphWorkerMain.toString() + ')();';
-            glyphWorker.url = URL.createObjectURL(new Blob([source], {
-                type: 'text/javascript'
-            }));
-            glyphWorker.worker = new Worker(glyphWorker.url);
-        } catch (e) {
-            failGlyphWorker('spawn');
-            return;
-        }
-        glyphWorker.worker.onmessage = onGlyphWorkerMessage;
-        glyphWorker.worker.onerror = () => failGlyphWorker('error');
-        glyphWorker.worker.onmessageerror = () => failGlyphWorker('messageerror');
-        glyphWorker.readyTimer = setTimeout(() => {
-            if (!glyphWorker.ready) failGlyphWorker('timeout');
-        }, glyphWorkerTimeoutMs);
-    }
-
-    function setGlyphWorkerEnabled(enabled) {
-        glyphWorker.enabled = Scratch.Cast.toBoolean(enabled);
-        if (glyphWorker.enabled && glyphWorker.ready) {
-            for (const fontId of loadedDocumentFonts) registerWorkerFont(fontId);
-        }
-    }
-
-    function glyphWorkerStatus() {
-        const fonts = {};
-        for (const [id, state] of glyphWorker.fontStates) fonts[id] = state;
-        return {
-            hasWorker: !!glyphWorker.worker,
-            enabled: glyphWorker.enabled,
-            ready: glyphWorker.ready,
-            failed: glyphWorker.failed,
-            failReason: glyphWorker.failReason,
-            fonts,
-            pendingGlyphs: glyphWorker.pendingKeys.size,
-            cachedGlyphs: glyphCache.size
-        };
-    }
-
-    function glyphRasterCost(size, scale = destScale) {
-        const px = Math.max(1, Math.round(size * scale));
-        return px * px * 1.3;
-    }
-
-    function chunkGlyphRequests(requests) {
-        const chunks = [];
-        let chunk = [];
-        let cost = 0;
-        for (const request of requests) {
-            chunk.push(request);
-            cost += glyphRasterCost(request.size, request.scale);
-            if (chunk.length >= glyphWorkerChunk || cost >= glyphWorkerChunkCost) {
-                chunks.push(chunk);
-                chunk = [];
-                cost = 0;
-            }
-        }
-        if (chunk.length) chunks.push(chunk);
-        return chunks;
-    }
-
-    function dispatchGlyphRequests(requests) {
-        if (!requests.length || !glyphWorkerUsable()) return;
-        for (const chunk of chunkGlyphRequests(requests)) {
-            const id = glyphWorker.nextBatchId++;
-            const items = chunk.map(request => {
-                glyphWorker.pendingKeys.add(request.key);
-                return {
-                    key: request.key,
-                    char: request.char,
-                    css: request.css,
-                    px: Math.max(1, Math.round(request.size * request.scale)),
-                    scale: request.scale,
-                    weight: request.weight,
-                    style: request.style
-                };
-            });
-            glyphWorker.batches.set(id, {
-                keys: items.map(item => item.key),
-                startedAt: perfStart(),
-                timer: setTimeout(() => failGlyphWorker('timeout'), glyphWorkerTimeoutMs)
-            });
-            glyphWorker.worker.postMessage({
-                t: 'raster',
-                id,
-                items
-            });
-        }
-    }
-
-    function prewarmDefaultGlyphs() {
-        if (glyphWorker.prewarmed) return;
-        glyphWorker.prewarmed = true;
-        const base = defaultBaseStyle();
-        const css = cssFontFamily(base.font);
-        const requests = [];
-        for (let code = 33; code <= 126; code++) {
-            const char = String.fromCharCode(code);
-            const scale = resolutionScaleForMode(globalTextResolution);
-            const key = glyphCacheKey(char, css, base.size, 'normal', 'normal', scale);
-            if (glyphCache.has(key) || glyphWorker.pendingKeys.has(key)) continue;
-            requests.push({
-                key,
-                char,
-                css,
-                size: base.size,
-                scale,
-                weight: 'normal',
-                style: 'normal'
-            });
-        }
-        dispatchGlyphRequests(requests);
-    }
-
-    function deferForWorkerGlyphs(target, state, paintOps, cull) {
-        if (!glyphWorkerUsable()) return false;
-        if (state.hasPaintedOnce && state.lastPaintAt && performance.now() - state.lastPaintAt < glyphWorkerAnimationGapMs) return false;
-        if ((state.workerDeferrals || 0) >= glyphWorkerMaxDeferrals) return false;
-        let requests = null;
-        let needed = null;
-        let cost = 0;
-        for (let i = 0; i < paintOps.length; i++) {
-            const op = paintOps[i];
-            const char = op.text;
-            if (char === '\u00A0' || char === '') continue;
-            if (cull && (cull.empty || !opMayBeVisible(op, cull))) continue;
-            const font = op.font;
-            const key = glyphCacheKey(char, font['font-family'], font['font-size'], font['font-weight'], font['font-style'], destScale);
-            if (glyphCache.has(key)) continue;
-            if (glyphWorker.pendingKeys.has(key)) {
-                if (!needed) needed = new Set();
-                needed.add(key);
-                continue;
-            }
-            if (glyphWorker.failedKeys.has(key) || isEmojiChar(char) || !glyphWorkerHasFont(font['font-family'])) continue;
-            if (!requests) requests = new Map();
-            if (!requests.has(key)) {
-                cost += glyphRasterCost(font['font-size'], destScale);
-                requests.set(key, {
-                    key,
-                    char,
-                    css: font['font-family'],
-                    size: font['font-size'],
-                    scale: destScale,
-                    weight: font['font-weight'],
-                    style: font['font-style']
-                });
-            }
-        }
-        if (!requests && !needed) return false;
-        if (!needed && requests.size < glyphWorkerBatchMin && cost < glyphWorkerCostMin) return false;
-        state.workerDeferrals = (state.workerDeferrals || 0) + 1;
-        if (requests) {
-            if (!needed) needed = new Set();
-            for (const key of requests.keys()) needed.add(key);
-            dispatchGlyphRequests(Array.from(requests.values()));
-        }
-        glyphWorker.waiters.set(target, needed);
-        return true;
-    }
-
-    const maskGlyphStencilCache = new Map();
-    const stencilCacheLimit = 400;
-    const maskScratchCanvasPool = [];
-    const canvasSizeBucket = 32;
-
-    function bucketSize(n) {
-        return Math.max(canvasSizeBucket, Math.ceil(n / canvasSizeBucket) * canvasSizeBucket);
-    }
-
-    const sharedPatternSurface = (() => {
-        const canvas = document.createElement('canvas');
-        canvas.width = 1;
-        canvas.height = 1;
-        return {
-            canvas,
-            ctx: canvas.getContext('2d'),
-            cacheKey: null,
-            pattern: null,
-            capW: canvas.width,
-            capH: canvas.height
-        };
-    })();
-
-    function sampleMaskPattern(texture, matrix, w, h) {
-        const surface = sharedPatternSurface;
-        let patternDirty = surface.cacheKey !== texture.cacheKey;
-        if (surface.capW < w || surface.capH < h) {
-            surface.capW = Math.max(surface.capW, bucketSize(w));
-            surface.capH = Math.max(surface.capH, bucketSize(h));
-            surface.canvas.width = surface.capW;
-            surface.canvas.height = surface.capH;
-            patternDirty = true;
-        }
-        if (patternDirty) {
-            surface.pattern = surface.ctx.createPattern(texture.canvas, 'repeat');
-            surface.cacheKey = texture.cacheKey;
-        }
-        if (!surface.pattern) return null;
-
-        surface.pattern.setTransform(matrix);
-        surface.ctx.setTransform(1, 0, 0, 1, 0, 0);
-        surface.ctx.globalAlpha = 1;
-        surface.ctx.globalCompositeOperation = 'source-over';
-        surface.ctx.clearRect(0, 0, w, h);
-        surface.ctx.fillStyle = surface.pattern;
-        surface.ctx.fillRect(0, 0, w, h);
-
-        return surface.canvas;
-    }
-
-    function getMaskGlyphStencil(shape) {
-        let stencil = maskGlyphStencilCache.get(shape);
-        if (stencil) return stencil;
-        stencil = acquirePooledCanvas(stencilCanvasPool, shape.canvas.width, shape.canvas.height);
-        const sctx = stencil.getContext('2d');
-        sctx.setTransform(1, 0, 0, 1, 0, 0);
-        sctx.globalCompositeOperation = 'source-over';
-        sctx.clearRect(0, 0, stencil.width, stencil.height);
-        sctx.fillStyle = '#ffffff';
-        sctx.fillRect(0, 0, stencil.width, stencil.height);
-        sctx.globalCompositeOperation = 'destination-in';
-        sctx.drawImage(shape.canvas, 0, 0);
-        if (maskGlyphStencilCache.size >= stencilCacheLimit) {
-            const evictedShape = maskGlyphStencilCache.keys().next().value;
-            releasePooledCanvas(stencilCanvasPool, maskGlyphStencilCache.get(evictedShape));
-            maskGlyphStencilCache.delete(evictedShape);
-        }
-        maskGlyphStencilCache.set(shape, stencil);
-        return stencil;
-    }
-
-    function acquireMaskScratchCanvas(w, h) {
-        let best = -1;
-        let bestArea = Infinity;
-        for (let i = 0; i < maskScratchCanvasPool.length; i++) {
-            const c = maskScratchCanvasPool[i];
-            if (c.width >= w && c.height >= h) {
-                const area = c.width * c.height;
-                if (area < bestArea) {
-                    bestArea = area;
-                    best = i;
-                }
-            }
-        }
-        let canvas;
-        if (best !== -1) {
-            canvas = maskScratchCanvasPool.splice(best, 1)[0];
-        } else {
-            canvas = maskScratchCanvasPool.length ? maskScratchCanvasPool.pop() : document.createElement('canvas');
-            const cw = Math.max(canvas.width, bucketSize(w));
-            const ch = Math.max(canvas.height, bucketSize(h));
-            if (canvas.width !== cw) canvas.width = cw;
-            if (canvas.height !== ch) canvas.height = ch;
-        }
-        canvas.usedW = w;
-        canvas.usedH = h;
-        return canvas;
-    }
-
-    function releaseMaskScratchCanvas(canvas) {
-        if (maskScratchCanvasPool.length < 64) maskScratchCanvasPool.push(canvas);
-    }
-
-    function drawMaskedGlyph(destCtx, char, fontFamily, size, weight, style, mask, texture, worldDrawX, worldDrawY, spanW, spanH, spanOriginX, spanOriginY, destX, destY, alpha) {
-        const coverage = clampPercentToUnit(Scratch.Cast.toNumber(mask.coverage));
-        if (coverage <= 0) return;
-
-        const shape = getGlyphShape(char, fontFamily, size, weight, style);
-        const w = shape.canvas.width;
-        const h = shape.canvas.height;
-
-        const zoom = Math.max(0.01, (Scratch.Cast.toNumber(mask.zoom) || 100) / 100);
-        const rotation = Scratch.Cast.toNumber(mask.rotation);
-        const anchorX = (mask.x || 0) * destScale - destX;
-        const anchorY = -(mask.y || 0) * destScale - destY;
-
-        const matrix = new DOMMatrix();
-        matrix.translateSelf(anchorX, anchorY);
-        if (rotation !== 0) matrix.rotateSelf(rotation);
-        matrix.scaleSelf(zoom, zoom);
-
-        const sampled = sampleMaskPattern(texture, matrix, w, h);
-        if (!sampled) return;
-
-        const scratch = acquireMaskScratchCanvas(w, h);
-        const sctx = scratch.getContext('2d');
-        sctx.setTransform(1, 0, 0, 1, 0, 0);
-        sctx.clearRect(0, 0, w, h);
-        sctx.globalAlpha = 1;
-        sctx.globalCompositeOperation = 'source-over';
-        sctx.drawImage(sampled, 0, 0, w, h, 0, 0, w, h);
-
-        const stencil = getMaskGlyphStencil(shape);
-        sctx.globalCompositeOperation = 'destination-in';
-        sctx.drawImage(stencil, 0, 0);
-        sctx.globalCompositeOperation = 'source-over';
-
-        if (coverage < 1) {
-            const seamless = mask.seamless !== false;
-            const localOffsetX = seamless ? (worldDrawX - spanOriginX) : 0;
-            const localOffsetY = seamless ? (worldDrawY - spanOriginY) : 0;
-            const effSpanW = seamless && spanW ? spanW : w;
-            const effSpanH = seamless && spanH ? spanH : h;
-            const blurPx = Math.max(0, Scratch.Cast.toNumber(mask.blur)) * destScale;
-            const direction = mask.direction || wipeDirectionBottomUp;
-            const bandHalf = Math.max(0.5, blurPx / 2);
-
-            let revealEdge, axisIsX, growsPositive;
-            if (direction === wipeDirectionLeftRight) {
-                revealEdge = effSpanW * coverage - localOffsetX;
-                axisIsX = true;
-                growsPositive = true;
-            } else if (direction === wipeDirectionRightLeft) {
-                revealEdge = effSpanW - effSpanW * coverage - localOffsetX;
-                axisIsX = true;
-                growsPositive = false;
-            } else if (direction === wipeDirectionUpDown) {
-                revealEdge = effSpanH * coverage - localOffsetY;
-                axisIsX = false;
-                growsPositive = true;
-            } else {
-                revealEdge = effSpanH - effSpanH * coverage - localOffsetY;
-                axisIsX = false;
-                growsPositive = false;
-            }
-
-            const axisSize = axisIsX ? w : h;
-            const gradStart = growsPositive ? revealEdge - bandHalf : revealEdge + bandHalf;
-            const gradEnd = growsPositive ? revealEdge + bandHalf : revealEdge - bandHalf;
-            const bandFrom = Math.min(gradStart, gradEnd);
-            const bandTo = Math.max(gradStart, gradEnd);
-
-            if (bandTo <= 0) {
-                if (growsPositive) {
-                    releaseMaskScratchCanvas(scratch);
-                    return;
-                }
-            } else if (bandFrom >= axisSize) {
-                if (!growsPositive) {
-                    releaseMaskScratchCanvas(scratch);
-                    return;
-                }
-            } else {
-                sctx.globalCompositeOperation = 'destination-in';
-                const gradient = axisIsX ?
-                    sctx.createLinearGradient(gradStart, 0, gradEnd, 0) :
-                    sctx.createLinearGradient(0, gradStart, 0, gradEnd);
-                gradient.addColorStop(0, 'rgba(255,255,255,1)');
-                gradient.addColorStop(1, 'rgba(255,255,255,0)');
-                sctx.fillStyle = gradient;
-                sctx.fillRect(0, 0, w, h);
-                sctx.globalCompositeOperation = 'source-over';
-            }
-        }
-
-        destCtx.save();
-        destCtx.globalAlpha = alpha;
-        destCtx.drawImage(scratch, 0, 0, w, h, destX, destY, w, h);
-        destCtx.restore();
-
-        releaseMaskScratchCanvas(scratch);
-    }
-
-    function tintGlyph(shape, color, emojiMode) {
-        if (shape.isColorGlyph && emojiMode === 2) return shape.canvas;
-        let tintedCanvas = shape.tinted.get(color);
-        if (tintedCanvas) return tintedCanvas;
-
-        tintedCanvas = acquirePooledCanvas(tintedCanvasPool, shape.canvas.width, shape.canvas.height);
-        const tctx = tintedCanvas.getContext('2d');
-        tctx.setTransform(1, 0, 0, 1, 0, 0);
-        tctx.globalCompositeOperation = 'source-over';
-        tctx.clearRect(0, 0, tintedCanvas.width, tintedCanvas.height);
-        tctx.fillStyle = color;
-        tctx.fillRect(0, 0, tintedCanvas.width, tintedCanvas.height);
-        tctx.globalCompositeOperation = 'destination-in';
-        tctx.drawImage(shape.canvas, 0, 0);
-
-        if (shape.tinted.size >= tintCacheLimit) {
-            const evictedColor = shape.tinted.keys().next().value;
-            releasePooledCanvas(tintedCanvasPool, shape.tinted.get(evictedColor));
-            shape.tinted.delete(evictedColor);
-            if (shape.bitmaps) shape.bitmaps.delete(evictedColor);
-        }
-        shape.tinted.set(color, tintedCanvas);
-        return tintedCanvas;
-    }
-
-    const blurQuantumPx = 0.5;
-    const blurMaxPx = 80;
-
-    function quantizeBlurPx(blurPx) {
-        const clamped = Math.min(blurMaxPx, blurPx);
-        return Math.round(clamped / blurQuantumPx) * blurQuantumPx;
-    }
-
-    function buildGradientCanvasStyle(ctx, gradient, spanW, spanH, localOffsetXPx, localOffsetYPx) {
-        const colors = gradient.colors;
-        const last = colors.length - 1;
-        const cx = spanW / 2 - localOffsetXPx;
-        const cy = spanH / 2 - localOffsetYPx;
-        const type = gradient.type || gradientTypeLinear;
-
-        if (type === gradientTypeRadial) {
-            const radius = Math.max(1, Math.sqrt(spanW * spanW + spanH * spanH) / 2);
-            const canvasGradient = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
-            for (let c = 0; c <= last; c++) {
-                canvasGradient.addColorStop(last === 0 ? 0 : c / last, colors[c]);
-            }
-            return canvasGradient;
-        }
-
-        if (type === gradientTypeConic) {
-            const startAngleRad = (gradient.angle || 0) * Math.PI / 180 - Math.PI / 2;
-            const canvasGradient = ctx.createConicGradient(startAngleRad, cx, cy);
-            for (let c = 0; c <= last; c++) {
-                canvasGradient.addColorStop(last === 0 ? 0 : c / last, colors[c]);
-            }
-            return canvasGradient;
-        }
-
-        const angleRad = (gradient.angle || 0) * Math.PI / 180;
-        const dx = Math.cos(angleRad);
-        const dy = Math.sin(angleRad);
-        const halfW = spanW / 2;
-        const halfH = spanH / 2;
-        const half = Math.abs(dx) * halfW + Math.abs(dy) * halfH;
-        const x0 = cx - dx * half;
-        const y0 = cy - dy * half;
-        const x1 = cx + dx * half;
-        const y1 = cy + dy * half;
-        const canvasGradient = ctx.createLinearGradient(x0, y0, x1, y1);
-        for (let c = 0; c <= last; c++) {
-            canvasGradient.addColorStop(last === 0 ? 0 : c / last, colors[c]);
-        }
-        return canvasGradient;
-    }
-
-    function tintGlyphGradient(shape, gradient, spanW, spanH, localOffsetXPx, localOffsetYPx) {
-        const scratchCanvas = acquirePooledCanvas(tintedCanvasPool, shape.canvas.width, shape.canvas.height);
-        const tctx = scratchCanvas.getContext('2d');
-        tctx.setTransform(1, 0, 0, 1, 0, 0);
-        tctx.globalCompositeOperation = 'source-over';
-        tctx.clearRect(0, 0, scratchCanvas.width, scratchCanvas.height);
-        tctx.fillStyle = buildGradientCanvasStyle(tctx, gradient, spanW, spanH, localOffsetXPx, localOffsetYPx);
-        tctx.fillRect(0, 0, scratchCanvas.width, scratchCanvas.height);
-        tctx.globalCompositeOperation = 'destination-in';
-        tctx.drawImage(shape.canvas, 0, 0);
-        return scratchCanvas;
-    }
-
-    const borderOffsetsCache = new Map();
-
-    function getBorderOffsets(borderSize) {
-        const key = Math.round(borderSize * 4);
-        let offsets = borderOffsetsCache.get(key);
-        if (offsets) return offsets;
-
-        const steps = Math.max(8, Math.ceil((Math.PI * 2 * borderSize) / 1.5));
-        offsets = [];
-        for (let i = 0; i < steps; i++) {
-            const angle = (i / steps) * Math.PI * 2;
-            offsets.push([Math.cos(angle) * borderSize, Math.sin(angle) * borderSize]);
-        }
-
-        if (borderOffsetsCache.size >= 64) {
-            const evictedKey = borderOffsetsCache.keys().next().value;
-            borderOffsetsCache.delete(evictedKey);
-        }
-        borderOffsetsCache.set(key, offsets);
-        return offsets;
-    }
-
-    function getGlyphBitmap(char, fontFamily, size, weight, style, color) {
-        const shape = getGlyphShape(char, fontFamily, size, weight, style);
-        let bitmap = shape.bitmaps && shape.bitmaps.get(color);
-        if (bitmap) return bitmap;
-        const canvas = tintGlyph(shape, color);
-        bitmap = {
-            canvas,
-            advance: shape.advance,
-            baselineOriginXEm: shape.baselineOriginXEm,
-            baselineOriginYEm: shape.baselineOriginYEm,
-            fontAscentEm: shape.fontAscentEm,
-            fontDescentEm: shape.fontDescentEm,
-            shape
-        };
-        if (!shape.bitmaps) shape.bitmaps = new Map();
-        if (shape.bitmaps.size >= tintCacheLimit) {
-            shape.bitmaps.delete(shape.bitmaps.keys().next().value);
-        }
-        shape.bitmaps.set(color, bitmap);
-        return bitmap;
-    }
-
-    const readbackCanvas = document.createElement('canvas');
-    const readbackCtx = readbackCanvas.getContext('2d', {
-        willReadFrequently: true
+      }
     });
 
-    function getGlyphInkBand(glyph, rowStart, rowEnd) {
-        const w = glyph.canvas.width;
-        const rows = rowEnd - rowStart + 1;
-        if (rows <= 0 || w <= 0) return new Uint8Array(Math.max(0, w));
-        const cacheKey = rowStart + ':' + rowEnd;
-        let bands = glyph.inkBands;
-        if (!bands) {
-            bands = new Map();
-            glyph.inkBands = bands;
+    return [
+      ...builtIns,
+      ...languageItems,
+      ...customFonts,
+      {
+        text: "random font",
+        value: randomId,
+      },
+    ];
+  }
+
+  const knownTags = [
+    "color",
+    "b",
+    "i",
+    "u",
+    "s",
+    "size",
+    "font",
+    "gradient",
+    "blur",
+    "shadow",
+    "border",
+    "layer",
+    "effect",
+    "perspective",
+    "dimensions",
+    "arrange",
+  ];
+  const selfClosingTags = ["wait", "minlinefontsize"];
+  const tagBodyRe = /^(\/?)([a-z0-9_-]+)(?:=([\s\S]+))?$/i;
+  const escapedTagRe = /(\\+)(?=[\[\]])/g;
+
+  function findTagEnd(text, start, respectQuotes) {
+    let depth = 0;
+    let quote = "";
+    let backslashes = 0;
+    for (let i = start + 1; i < text.length; i++) {
+      const char = text[i];
+      if (char === "\\") {
+        backslashes++;
+        continue;
+      }
+      const escaped = backslashes % 2 === 1;
+      backslashes = 0;
+      if (respectQuotes && !escaped) {
+        if (quote) {
+          if (char === quote) quote = "";
+          continue;
         }
-        let ink = bands.get(cacheKey);
-        if (ink) return ink;
-        if (readbackCanvas.width !== w) readbackCanvas.width = w;
-        if (readbackCanvas.height !== rows) readbackCanvas.height = rows;
-        readbackCtx.setTransform(1, 0, 0, 1, 0, 0);
-        readbackCtx.clearRect(0, 0, w, rows);
-        readbackCtx.drawImage(glyph.canvas, 0, rowStart, w, rows, 0, 0, w, rows);
-        const data = readbackCtx.getImageData(0, 0, w, rows).data;
-        ink = new Uint8Array(w);
-        for (let y = 0; y < rows; y++) {
-            const rowOffset = y * w * 4;
-            for (let x = 0; x < w; x++) {
-                if (data[rowOffset + x * 4 + 3] > 16) ink[x] = 1;
+        if (char === '"' || char === "'" || char === "`") {
+          quote = char;
+          continue;
+        }
+      } else if (respectQuotes && quote) {
+        continue;
+      }
+      if (escaped) continue;
+      if (char === "[") {
+        depth++;
+      } else if (char === "]") {
+        if (depth === 0) return i;
+        depth--;
+      }
+    }
+    return -1;
+  }
+
+  function findNextTag(text, fromIndex) {
+    let bracketIndex = text.indexOf("[", fromIndex);
+    while (bracketIndex !== -1) {
+      let prefixStart = bracketIndex;
+      while (prefixStart > 0 && text[prefixStart - 1] === "\\") prefixStart--;
+      const backslashCount = bracketIndex - prefixStart;
+      if (backslashCount % 2 === 0) {
+        let end = findTagEnd(text, bracketIndex, true);
+        if (end === -1) end = findTagEnd(text, bracketIndex, false);
+        if (end !== -1) {
+          const body = text.slice(bracketIndex + 1, end);
+          const parsed = tagBodyRe.exec(body);
+          if (parsed && (parsed[3] === undefined || parsed[3].length > 0)) {
+            const match = [
+              text.slice(prefixStart, end + 1),
+              text.slice(prefixStart, bracketIndex),
+              parsed[1],
+              parsed[2],
+              parsed[3],
+            ];
+            match.index = prefixStart;
+            return match;
+          }
+        }
+      }
+      bracketIndex = text.indexOf("[", bracketIndex + 1);
+    }
+    return null;
+  }
+
+  function unescapeTagEscapes(text) {
+    return text.replace(escapedTagRe, (backslashes) =>
+      "\\".repeat(Math.floor(backslashes.length / 2))
+    );
+  }
+
+  function unescapeTagBackslashPairs(text) {
+    return text.replace(/\\\\/g, "\\");
+  }
+
+  function normalizeGradientType(value) {
+    const t = Scratch.Cast.toString(value || "")
+      .toLowerCase()
+      .trim();
+    if (t === gradientTypeRadial) return gradientTypeRadial;
+    if (t === gradientTypeConic) return gradientTypeConic;
+    return gradientTypeLinear;
+  }
+
+  function parseGradientValue(value) {
+    if (!value) return null;
+    const parts = value.split("|");
+    const colorsPart = parts[0] || "";
+    const anglePart = parts.length > 1 ? parts[1] : "";
+    const typePart = parts.length > 2 ? parts[2] : "";
+    const colors = colorsPart
+      .split(",")
+      .map((c) => c.trim())
+      .filter((c) => c.length > 0);
+    if (colors.length < 2) return null;
+    const angle = Scratch.Cast.toNumber(anglePart.trim());
+    const type = normalizeGradientType(typePart.trim());
+    return {
+      colors,
+      angle,
+      type,
+    };
+  }
+
+  function parseShadowValue(value) {
+    if (!value) return null;
+    const parts = value.split("|");
+    const color = (parts[0] || "").trim();
+    if (!color) return null;
+    const opacity = clampPercent(
+      Scratch.Cast.toNumber(parts.length > 1 ? parts[1] : "")
+    );
+    const blur = Math.max(
+      0,
+      Scratch.Cast.toNumber(parts.length > 2 ? parts[2] : "")
+    );
+    const offsetX = Scratch.Cast.toNumber(parts.length > 3 ? parts[3] : "");
+    const offsetY = Scratch.Cast.toNumber(parts.length > 4 ? parts[4] : "");
+    return {
+      color,
+      opacity,
+      blur,
+      offsetX,
+      offsetY,
+    };
+  }
+
+  function parseBorderValue(value) {
+    if (!value) return null;
+    const parts = value.split("|");
+    const color = (parts[0] || "").trim();
+    if (!color) return null;
+    const opacity = clampPercent(
+      Scratch.Cast.toNumber(parts.length > 1 ? parts[1] : "")
+    );
+    const size = Math.max(
+      0,
+      Scratch.Cast.toNumber(parts.length > 2 ? parts[2] : "")
+    );
+    return {
+      color,
+      opacity,
+      size,
+    };
+  }
+
+  function parseLayerValue(value, fallback) {
+    if (
+      value === undefined ||
+      value === null ||
+      Scratch.Cast.toString(value).trim() === ""
+    )
+      return fallback || 0;
+    const layer = Scratch.Cast.toNumber(value);
+    return Number.isFinite(layer) ? layer : fallback || 0;
+  }
+
+  function parsePerspectiveValue(value) {
+    if (!value) return null;
+    const parts = value.split("|");
+    if (parts.length !== 4) return null;
+    const values = parts.map((part) => Scratch.Cast.toNumber(part));
+    if (!values.every(Number.isFinite)) return null;
+    return {
+      x: values[0],
+      y: values[1],
+      rotation: values[2],
+      scaleStrength: 0.85 * (1 - clampRange(values[3], 0, 100) / 100),
+    };
+  }
+
+  function parseDimensionsValue(value) {
+    if (!value) return null;
+    const parts = value.split(";");
+    if (parts.length !== 2) return null;
+    const width = Scratch.Cast.toNumber(parts[0]);
+    const height = Scratch.Cast.toNumber(parts[1]);
+    if (!Number.isFinite(width) || !Number.isFinite(height)) return null;
+    return { width, height };
+  }
+
+  const effectNames = [
+    "color",
+    "fisheye",
+    "whirl",
+    "pixelate",
+    "mosaic",
+    "brightness",
+    "saturation",
+    "red",
+    "green",
+    "blue",
+    "opaque",
+  ];
+  const effectNameSet = new Set(effectNames);
+  const effectBits = {
+    color: 1,
+    fisheye: 2,
+    whirl: 4,
+    pixelate: 8,
+    mosaic: 16,
+    brightness: 32,
+    saturation: 64,
+    red: 128,
+    green: 256,
+    blue: 512,
+    opaque: 1024,
+  };
+  const effectStateCache = new Map();
+  const effectStateCacheLimit = 512;
+
+  function clampRange(value, min, max) {
+    return Math.max(min, Math.min(value, max));
+  }
+
+  function normalizeEffectName(raw) {
+    const name = Scratch.Cast.toString(raw).trim().toLowerCase();
+    return effectNameSet.has(name) ? name : null;
+  }
+
+  function parseEffectValue(value) {
+    if (!value) return null;
+    const parts = value.split("|");
+    const name = normalizeEffectName(parts[0]);
+    if (!name) return null;
+    const amount = Scratch.Cast.toNumber(parts.length > 1 ? parts[1] : "");
+    return {
+      name,
+      amount: Number.isFinite(amount) ? amount : 0,
+    };
+  }
+
+  function addEffectAmount(effects, name, amount) {
+    const next = Object.assign({}, effects);
+    next[name] = (next[name] || 0) + amount;
+    return next;
+  }
+
+  function buildEffectState(effects, key) {
+    const read = (name) => {
+      const amount = effects[name];
+      return Number.isFinite(amount) ? amount : 0;
+    };
+    let mask = 0;
+    for (const name in effectBits) {
+      if (read(name)) mask |= effectBits[name];
+    }
+    return {
+      key,
+      hash: hashString(key),
+      mask,
+      hue: (read("color") / 200) % 1,
+      fisheye: Math.max(0, (read("fisheye") + 100) / 100),
+      whirl: (-read("whirl") * Math.PI) / 180,
+      pixelate: Math.abs(read("pixelate")) / 10,
+      mosaic: clampRange(
+        Math.round((Math.abs(read("mosaic")) + 10) / 10),
+        1,
+        512
+      ),
+      brightness: clampRange(read("brightness"), -100, 100) / 100,
+      saturation: read("saturation") / 100 + 1,
+      red: (clampRange(read("red"), -100, 100) / 100) * 4 + 1,
+      green: (clampRange(read("green"), -100, 100) / 100) * 4 + 1,
+      blue: (clampRange(read("blue"), -100, 100) / 100) * 4 + 1,
+      opaque: clampRange(Math.ceil(read("opaque")), 1, 100),
+    };
+  }
+
+  function resolveEffectState(base, override) {
+    if (!base && !override) return null;
+    let merged = base || {};
+    if (override) {
+      merged = Object.assign({}, base);
+      for (const name in override) merged[name] = override[name];
+    }
+    let key = "";
+    for (let i = 0; i < effectNames.length; i++) {
+      const amount = merged[effectNames[i]];
+      if (amount && Number.isFinite(amount))
+        key += effectNames[i] + ":" + amount + ";";
+    }
+    if (!key) return null;
+    let state = effectStateCache.get(key);
+    if (state === undefined) {
+      state = buildEffectState(merged, key);
+      if (state.mask === 0) state = null;
+      if (effectStateCache.size >= effectStateCacheLimit)
+        effectStateCache.clear();
+      effectStateCache.set(key, state);
+    }
+    return state;
+  }
+
+  let gradientSpanIdSeq = 1;
+
+  const graphemeSegmenter =
+    typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+      ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+      : null;
+
+  function splitGraphemes(str) {
+    if (!str) return [];
+    if (graphemeSegmenter) {
+      const out = [];
+      for (const seg of graphemeSegmenter.segment(str)) out.push(seg.segment);
+      return out;
+    }
+    return Array.from(str);
+  }
+
+  function compileArrangementExpression(source) {
+    const tokens = [];
+    let remaining = Scratch.Cast.toString(source || "");
+    while (remaining.trim()) {
+      remaining = remaining.trimStart();
+      const match = remaining.match(
+        /^(?:(\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|[a-z_][a-z0-9_]*|[()+\-*/%^,])/i
+      );
+      if (!match) return null;
+      tokens.push(match[0]);
+      remaining = remaining.slice(match[0].length);
+    }
+    if (!tokens.length) return null;
+    const squarePoint = (size, index, count) => {
+      if (count < 4) {
+        const t = (index / Math.max(count, 1)) * 4;
+        const side = Math.min(3, Math.floor(t));
+        const step = t - Math.floor(t);
+        if (side === 0) return { x: -size + 2 * size * step, y: -size };
+        if (side === 1) return { x: size, y: -size + 2 * size * step };
+        if (side === 2) return { x: size - 2 * size * step, y: size };
+        return { x: -size, y: size - 2 * size * step };
+      }
+      const extraPerSide = [0, 0, 0, 0];
+      const sideOrder = [0, 2, 1, 3];
+      for (let extra = 0; extra < count - 4; extra++) {
+        extraPerSide[sideOrder[extra % sideOrder.length]]++;
+      }
+      const points = [];
+      const corners = [
+        { x: -size, y: -size },
+        { x: size, y: -size },
+        { x: size, y: size },
+        { x: -size, y: size },
+      ];
+      for (let side = 0; side < 4; side++) {
+        const start = corners[side];
+        const end = corners[(side + 1) % 4];
+        points.push(start);
+        for (let point = 1; point <= extraPerSide[side]; point++) {
+          const ratio = point / (extraPerSide[side] + 1);
+          points.push({
+            x: start.x + (end.x - start.x) * ratio,
+            y: start.y + (end.y - start.y) * ratio,
+          });
+        }
+      }
+      return points[index] || corners[0];
+    };
+    let cursor = 0;
+    const functions = {
+      abs: Math.abs,
+      acos: Math.acos,
+      asin: Math.asin,
+      atan: Math.atan,
+      ceil: Math.ceil,
+      cos: Math.cos,
+      exp: Math.exp,
+      floor: Math.floor,
+      log: Math.log,
+      max: Math.max,
+      min: Math.min,
+      round: Math.round,
+      sin: Math.sin,
+      sqrt: Math.sqrt,
+      squarex: (size, index, count) => squarePoint(size, index, count).x,
+      squarey: (size, index, count) => squarePoint(size, index, count).y,
+      tan: Math.tan,
+    };
+    const parsePrimary = () => {
+      const token = tokens[cursor++];
+      if (token === undefined) throw new Error("expression ended");
+      if (token === "(") {
+        const value = parseBinary(0);
+        if (tokens[cursor++] !== ")")
+          throw new Error("missing close parenthesis");
+        return value;
+      }
+      if (token === "+" || token === "-") {
+        const value = parsePrimary();
+        return token === "+" ? value : (i, n) => -value(i, n);
+      }
+      if (/^(?:\d|\.)/.test(token)) {
+        const value = Scratch.Cast.toNumber(token);
+        return () => value;
+      }
+      const name = token.toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(functions, name)) {
+        if (tokens[cursor++] !== "(")
+          throw new Error("function requires arguments");
+        const args = [];
+        if (tokens[cursor] !== ")") {
+          do {
+            args.push(parseBinary(0));
+            if (tokens[cursor] !== ",") break;
+            cursor++;
+          } while (true);
+        }
+        if (tokens[cursor++] !== ")")
+          throw new Error("missing function close parenthesis");
+        return (i, n) => functions[name](...args.map((arg) => arg(i, n)));
+      }
+      if (name === "i" || name === "index") return (i) => i;
+      if (name === "n" || name === "count") return (i, n) => n;
+      if (name === "pi") return () => Math.PI;
+      if (name === "tau") return () => Math.PI * 2;
+      throw new Error("unknown expression name");
+    };
+    const precedence = { "+": 1, "-": 1, "*": 2, "/": 2, "%": 2, "^": 3 };
+    const parseBinary = (minPrecedence) => {
+      let left = parsePrimary();
+      while (cursor < tokens.length) {
+        const operator = tokens[cursor];
+        const level = precedence[operator];
+        if (level === undefined || level < minPrecedence) break;
+        cursor++;
+        const right = parseBinary(level + (operator === "^" ? 0 : 1));
+        const previous = left;
+        if (operator === "+") left = (i, n) => previous(i, n) + right(i, n);
+        else if (operator === "-")
+          left = (i, n) => previous(i, n) - right(i, n);
+        else if (operator === "*")
+          left = (i, n) => previous(i, n) * right(i, n);
+        else if (operator === "/")
+          left = (i, n) => previous(i, n) / right(i, n);
+        else if (operator === "%")
+          left = (i, n) => previous(i, n) % right(i, n);
+        else left = (i, n) => Math.pow(previous(i, n), right(i, n));
+      }
+      return left;
+    };
+    try {
+      const expression = parseBinary(0);
+      if (cursor !== tokens.length) return null;
+      return (i, n) => {
+        const result = expression(i, n);
+        return Number.isFinite(result)
+          ? clampRange(result, -100000, 100000)
+          : 0;
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function parseArrangementValue(value, id) {
+    if (!value) return null;
+    const separator = value.indexOf("|");
+    if (separator < 0 || value.indexOf("|", separator + 1) >= 0) return null;
+    const x = compileArrangementExpression(value.slice(0, separator));
+    const y = compileArrangementExpression(value.slice(separator + 1));
+    if (!x || !y) return null;
+    return { id, x, y };
+  }
+
+  function parseRichText(text, base) {
+    text = prepareImageMarkup(text);
+    const families = new Set([base.font]);
+    const stack = [
+      Object.assign(
+        {
+          customTags: [],
+          customTagData: [],
+          gradientOccurrenceIndex: -1,
+          shadow: null,
+          border: null,
+          layer: 0,
+          effects: null,
+          perspectives: [],
+          dimensions: null,
+          arrangement: null,
+        },
+        base
+      ),
+    ];
+    const out = [];
+    let i = 0;
+    let match;
+    let gradientOccurrenceSeq = 0;
+    let arrangementOccurrenceSeq = 0;
+    const minLineSizes = [];
+    const appendText = (segment) => {
+      const graphemes = splitGraphemes(segment);
+      for (const g of graphemes) {
+        const style = stack[stack.length - 1];
+        const imageInfo = imageCharacterTokens.get(g) || null;
+        out.push({
+          char: g,
+          image: imageInfo,
+          color: style.color,
+          bold: style.bold,
+          italic: style.italic,
+          underline: style.underline,
+          strike: style.strike,
+          size: imageInfo ? imageScaledSize(style.size, imageInfo) : style.size,
+          font: style.font,
+          blur: style.blur,
+          tags: style.customTags,
+          tagData: style.customTagData,
+          gradient: style.gradient,
+          gradientSpanId: style.gradientSpanId,
+          gradientOccurrenceIndex: style.gradientOccurrenceIndex,
+          shadow: style.shadow,
+          border: style.border,
+          layer: style.layer || 0,
+          effects: style.effects || null,
+          perspectives: style.perspectives || [],
+          dimensions: style.dimensions || null,
+          arrangement: style.arrangement || null,
+        });
+        families.add(style.font);
+      }
+    };
+    while ((match = findNextTag(text, i)) !== null || i < text.length) {
+      const tagStart = match ? match.index : text.length;
+      if (i < tagStart) {
+        appendText(unescapeTagEscapes(text.slice(i, tagStart)));
+        i = tagStart;
+      }
+      if (!match) break;
+      appendText(unescapeTagBackslashPairs(match[1]));
+      const closing = match[2] === "/";
+      const tag = match[3].toLowerCase();
+      const value = match[4];
+      if (selfClosingTags.indexOf(tag) !== -1) {
+        if (tag === "minlinefontsize" && !closing) {
+          const minSize = Scratch.Cast.toNumber(value);
+          if (Number.isFinite(minSize) && minSize > 0)
+            minLineSizes.push({ index: out.length, size: minSize });
+        }
+        i = match.index + match[0].length;
+        continue;
+      }
+      if (closing) {
+        if (stack.length > 1) stack.pop();
+      } else {
+        const prev = stack[stack.length - 1];
+        const top = {
+          color: prev.color,
+          bold: prev.bold,
+          italic: prev.italic,
+          underline: prev.underline,
+          strike: prev.strike,
+          size: prev.size,
+          font: prev.font,
+          blur: prev.blur,
+          customTags: prev.customTags,
+          customTagData: prev.customTagData,
+          gradient: prev.gradient,
+          gradientSpanId: prev.gradientSpanId,
+          gradientOccurrenceIndex: prev.gradientOccurrenceIndex,
+          shadow: prev.shadow,
+          border: prev.border,
+          layer: prev.layer || 0,
+          effects: prev.effects || null,
+          perspectives: prev.perspectives || [],
+          dimensions: prev.dimensions || null,
+          arrangement: prev.arrangement || null,
+        };
+        if (knownTags.indexOf(tag) !== -1) {
+          switch (tag) {
+            case "color":
+              top.color = value || top.color;
+              break;
+            case "b":
+              top.bold = true;
+              break;
+            case "i":
+              top.italic = true;
+              break;
+            case "u":
+              top.underline = true;
+              break;
+            case "s":
+              top.strike = true;
+              break;
+            case "size":
+              top.size = Scratch.Cast.toNumber(value) || top.size;
+              break;
+            case "font":
+              top.font =
+                value === randomId
+                  ? randomFontOtherThan(prev.font)
+                  : value || top.font;
+              break;
+            case "gradient": {
+              const parsed = parseGradientValue(value);
+              top.gradient = parsed || top.gradient;
+              top.gradientSpanId = parsed
+                ? gradientSpanIdSeq++
+                : top.gradientSpanId;
+              top.gradientOccurrenceIndex = parsed
+                ? gradientOccurrenceSeq++
+                : top.gradientOccurrenceIndex;
+              break;
             }
-        }
-        if (bands.size >= 8) bands.delete(bands.keys().next().value);
-        bands.set(cacheKey, ink);
-        return ink;
-    }
-
-    function invalidateGlyphCacheForFamily(fontFamily) {
-        for (const key of Array.from(glyphCache.keys())) {
-            if (key.indexOf('\u0001' + fontFamily + '\u0001') !== -1) removeGlyphShape(key);
-        }
-        for (const key of glyphWorker.failedKeys) {
-            if (key.indexOf('\u0001' + fontFamily + '\u0001') !== -1) glyphWorker.failedKeys.delete(key);
-        }
-    }
-
-    const maskTextureRasterSize = 512;
-    const maskTextureCache = new Map();
-    const maskTexturePending = new Map();
-
-    function maskCostumeKey(targetName, costume) {
-        return targetName + '\u0001' + costume.name + '\u0001' + (costume.assetId || costume.skinId || '');
-    }
-
-    function findCostumeByRef(targetName, costumeName) {
-        for (const target of runtime.targets) {
-            if (target.isOriginal === false) continue;
-            const name = target.isStage ? 'Stage' : target.getName();
-            if (name !== targetName) continue;
-            const costumes = target.getCostumes();
-            for (const costume of costumes) {
-                if (costume.name === costumeName) return costume;
+            case "blur":
+              top.blur = clampPercent(Scratch.Cast.toNumber(value));
+              break;
+            case "shadow": {
+              const parsedShadow = parseShadowValue(value);
+              top.shadow = parsedShadow || top.shadow;
+              break;
             }
-        }
-        return null;
-    }
-
-    function rasterizeCostumeFromSkin(costume, targetName, smoothing = true) {
-        if (!runtime.renderer || typeof costume.skinId !== 'number') return null;
-        const renderer = runtime.renderer;
-        const skin = renderer._allSkins && renderer._allSkins[costume.skinId];
-        if (!skin) return null;
-
-        let source = null;
-        if (skin._silhouette && skin._silhouette._lazyData) {
-            source = skin._silhouette._lazyData;
-        } else if (skin._svgImage && skin._svgImageLoaded) {
-            source = skin._svgImage;
-        } else if (skin._image) {
-            source = skin._image;
-        } else if (skin.canvas) {
-            source = skin.canvas;
-        } else if (skin._canvas) {
-            source = skin._canvas;
-        } else if (skin._svgRenderer && skin._svgRenderer._cachedImage) {
-            source = skin._svgRenderer._cachedImage;
-        } else if (skin._svgRenderer && skin._svgRenderer.canvas) {
-            source = skin._svgRenderer.canvas;
-        }
-        if (!source) return null;
-
-        const silhouetteW = skin._silhouette && skin._silhouette._width;
-        const silhouetteH = skin._silhouette && skin._silhouette._height;
-        const nativeW = source.naturalWidth || source.width || silhouetteW || (skin.size && skin.size[0]) || 1;
-        const nativeH = source.naturalHeight || source.height || silhouetteH || (skin.size && skin.size[1]) || 1;
-        if (!nativeW || !nativeH) return null;
-        const aspect = nativeW / nativeH;
-        let canvasW, canvasH;
-        if (aspect >= 1) {
-            canvasW = maskTextureRasterSize;
-            canvasH = Math.max(1, Math.round(maskTextureRasterSize / aspect));
+            case "border": {
+              const parsedBorder = parseBorderValue(value);
+              top.border = parsedBorder || top.border;
+              break;
+            }
+            case "layer":
+              top.layer = parseLayerValue(value, top.layer);
+              break;
+            case "effect": {
+              const parsedEffect = parseEffectValue(value);
+              if (parsedEffect)
+                top.effects = addEffectAmount(
+                  top.effects,
+                  parsedEffect.name,
+                  parsedEffect.amount
+                );
+              break;
+            }
+            case "perspective": {
+              const parsedPerspective = parsePerspectiveValue(value);
+              if (parsedPerspective)
+                top.perspectives = top.perspectives.concat([parsedPerspective]);
+              break;
+            }
+            case "dimensions":
+              top.dimensions = parseDimensionsValue(value) || top.dimensions;
+              break;
+            case "arrange":
+              top.arrangement =
+                parseArrangementValue(value, arrangementOccurrenceSeq++) ||
+                top.arrangement;
+              break;
+          }
         } else {
-            canvasH = maskTextureRasterSize;
-            canvasW = Math.max(1, Math.round(maskTextureRasterSize * aspect));
+          top.customTags = top.customTags.concat([tag]);
+          top.customTagData = top.customTagData.concat([
+            value === undefined ? "" : value,
+          ]);
         }
-        const canvas = document.createElement('canvas');
-        canvas.width = canvasW;
-        canvas.height = canvasH;
-        const ctx = canvas.getContext('2d');
-        ctx.imageSmoothingEnabled = smoothing;
-        try {
-            ctx.drawImage(source, 0, 0, canvasW, canvasH);
-        } catch (e) {
-            return null;
-        }
-        return { canvas, width: canvasW, height: canvasH };
+        stack.push(top);
+      }
+      i = match.index + match[0].length;
     }
-
-    function padSvgViewBox(svgText) {
-        return svgText.replace(/<svg\b[^>]*>/i, svgTag => {
-            const viewBoxMatch = svgTag.match(/(\sviewBox\s*=\s*)(["'])(.*?)\2/i);
-            if (!viewBoxMatch) return svgTag;
-            const viewBox = viewBoxMatch[3].trim().split(/[\s,]+/).map(Number);
-            if (viewBox.length !== 4 || !viewBox.every(Number.isFinite) || viewBox[2] <= 0 || viewBox[3] <= 0) return svgTag;
-            const padding = Math.max(viewBox[2], viewBox[3]) * 0.02;
-            const paddedViewBox = [
-                viewBox[0] - padding,
-                viewBox[1] - padding,
-                viewBox[2] + padding * 2,
-                viewBox[3] + padding * 2
-            ].join(' ');
-            return svgTag.replace(viewBoxMatch[0], `${viewBoxMatch[1]}${viewBoxMatch[2]}${paddedViewBox}${viewBoxMatch[2]}`);
-        });
+    out.families = families;
+    out.minLineSizes = minLineSizes;
+    const arrangementGroups = new Map();
+    for (const char of out) {
+      if (char.char === "\n") continue;
+      if (!char.arrangement) continue;
+      let group = arrangementGroups.get(char.arrangement.id);
+      if (!group) {
+        group = { arrangement: char.arrangement, chars: [] };
+        arrangementGroups.set(char.arrangement.id, group);
+      }
+      group.chars.push(char);
     }
-
-    function rasterizeCostumeToCanvas(costume, targetName, smoothing = true) {
-        return new Promise((resolve) => {
-            const asset = costume.asset;
-            if (!asset) {
-                const fromSkin = rasterizeCostumeFromSkin(costume, targetName, smoothing);
-                resolve(fromSkin);
-                return;
-            }
-            let url;
-            let revoke = false;
-            try {
-                if (costume.dataFormat === 'svg') {
-                    const svgText = padSvgViewBox(asset.decodeText());
-                    url = 'data:image/svg+xml;charset=utf8,' + encodeURIComponent(svgText);
-                } else {
-                    url = asset.encodeDataURI();
-                }
-            } catch (e) {
-                const fromSkin = rasterizeCostumeFromSkin(costume, targetName, smoothing);
-                resolve(fromSkin);
-                return;
-            }
-
-            const img = new Image();
-            img.onload = () => {
-                const nativeW = img.naturalWidth || img.width || 1;
-                const nativeH = img.naturalHeight || img.height || 1;
-                const aspect = nativeW / nativeH;
-                let canvasW, canvasH;
-                if (aspect >= 1) {
-                    canvasW = maskTextureRasterSize;
-                    canvasH = Math.max(1, Math.round(maskTextureRasterSize / aspect));
-                } else {
-                    canvasH = maskTextureRasterSize;
-                    canvasW = Math.max(1, Math.round(maskTextureRasterSize * aspect));
-                }
-                const canvas = document.createElement('canvas');
-                canvas.width = canvasW;
-                canvas.height = canvasH;
-                const ctx = canvas.getContext('2d');
-                ctx.imageSmoothingEnabled = smoothing;
-                ctx.drawImage(img, 0, 0, canvasW, canvasH);
-                if (revoke) URL.revokeObjectURL(url);
-                resolve({
-                    canvas,
-                    width: canvasW,
-                    height: canvasH
-                });
-            };
-            img.onerror = () => {
-                if (revoke) URL.revokeObjectURL(url);
-                const fromSkin = rasterizeCostumeFromSkin(costume, targetName, smoothing);
-                resolve(fromSkin);
-            };
-            img.src = url;
-        });
-    }
-
-    function getMaskPlacement(costume, targetName) {
-        if (targetName !== 'Stage') return null;
-        const renderer = runtime.renderer;
-        if (!renderer || !renderer._allSkins || typeof costume.skinId !== 'number') return null;
-        const skin = renderer._allSkins[costume.skinId];
-        if (!skin) return null;
-        const size = skin.size;
-        const center = skin.rotationCenter;
-        if (!size || !center) return null;
-        const width = Scratch.Cast.toNumber(size[0]);
-        const height = Scratch.Cast.toNumber(size[1]);
-        const centerX = Scratch.Cast.toNumber(center[0]);
-        const centerY = Scratch.Cast.toNumber(center[1]);
-        if (!(width > 0) || !(height > 0) || !Number.isFinite(centerX) || !Number.isFinite(centerY)) return null;
-        return { width, height, centerX, centerY };
-    }
-
-    function getMaskTexture(targetName, costumeName) {
-        const costume = findCostumeByRef(targetName, costumeName);
-        if (!costume) return null;
-        const key = maskCostumeKey(targetName, costume);
-        const cached = maskTextureCache.get(key);
-        if (cached) {
-            cached.placement = getMaskPlacement(costume, targetName);
-            return cached;
-        }
-
-        if (!maskTexturePending.has(key)) {
-            const promise = rasterizeCostumeToCanvas(costume, targetName).then((result) => {
-                maskTexturePending.delete(key);
-                if (result) {
-                    result.cacheKey = key;
-                    maskTextureCache.set(key, result);
-                    repaintAllTargetsUsingMasks();
-                }
-                return result;
-            });
-            maskTexturePending.set(key, promise);
-        }
-        return null;
-    }
-
-    function repaintAllTargetsUsingMasks() {
-        for (const candidate of runtime.targets) {
-            const state = candidate.getCustomState(stateKey);
-            if (!state || !state.visible) continue;
-            if (!state.charMasks || !Object.keys(state.charMasks).length) continue;
-            state.paintFingerprint = null;
-            schedulePaint(candidate, state);
-        }
-    }
-
-    function shapingFontStyleKey(style) {
-        return style.font + '\u0001' + style.size + '\u0001' + (style.bold ? 1 : 0) + '\u0001' + (style.italic ? 1 : 0);
-    }
-
-    const shapingFontStyleCache = new Map();
-    const shapingFontStyleCacheLimit = 500;
-
-    function shapingFontStyle(style) {
-        const key = shapingFontStyleKey(style);
-        let cached = shapingFontStyleCache.get(key);
-        if (cached) return cached;
-        const fontFamily = cssFontFamily(style.font);
-        const fontWeight = style.bold ? 'bold' : 'normal';
-        const fontStyle = style.italic ? 'italic' : 'normal';
-        const styleHash = ((hashString(fontFamily) * 33) ^ hashString(fontWeight) * 33 ^ hashString(fontStyle)) | 0;
-        cached = {
-            'font-family': fontFamily,
-            'font-size': style.size,
-            'font-weight': fontWeight,
-            'font-style': fontStyle,
-            'styleHash': styleHash
+    for (const group of arrangementGroups.values()) {
+      const count = group.chars.length;
+      for (let index = 0; index < count; index++) {
+        const char = group.chars[index];
+        char.arrangementOffset = {
+          x: group.arrangement.x(index, count),
+          y: group.arrangement.y(index, count),
         };
-        if (shapingFontStyleCache.size >= shapingFontStyleCacheLimit) {
-            shapingFontStyleCache.delete(shapingFontStyleCache.keys().next().value);
-        }
-        shapingFontStyleCache.set(key, cached);
-        return cached;
+      }
     }
-
-    function canvasFontString(fontStyle) {
-        return `${fontStyle['font-style']} ${fontStyle['font-weight']} ${fontStyle['font-size']}px ${fontStyle['font-family']}`;
+    for (const char of out) {
+      if (!char.dimensions) continue;
+      const scaleX = Math.max(
+        0.01,
+        (base.size + char.dimensions.width) / base.size
+      );
+      const scaleY = Math.max(
+        0.01,
+        (base.size + char.dimensions.height) / base.size
+      );
+      char.dimensionScaleX = scaleX;
+      char.dimensionScaleY = scaleY;
     }
+    out.dimensions = null;
+    return out;
+  }
 
-    const imageFontMetricsCache = new Map();
+  function characterStyleSnapshot(style) {
+    return {
+      color: style.color,
+      bold: style.bold,
+      italic: style.italic,
+      underline: style.underline,
+      strike: style.strike,
+      size: style.size,
+      font: style.font,
+      blur: style.blur,
+      tags: Array.isArray(style.tags) ? style.tags.slice() : [],
+    };
+  }
 
-    function imageFontMetrics(fontStyle, scale = 1) {
-        const key = fontStyle.styleHash + '\u0001' + fontStyle['font-size'] + '\u0001' + scale;
-        const cached = imageFontMetricsCache.get(key);
-        if (cached) return cached;
-        glyphMeasureCtx.font = `${fontStyle['font-style']} ${fontStyle['font-weight']} ${fontStyle['font-size'] * scale}px ${fontStyle['font-family']}`;
-        glyphMeasureCtx.textBaseline = 'alphabetic';
-        const metrics = glyphMeasureCtx.measureText('M');
-        const ascent = metrics.fontBoundingBoxAscent || metrics.actualBoundingBoxAscent || fontStyle['font-size'] * scale * 0.8;
-        const descent = metrics.fontBoundingBoxDescent || metrics.actualBoundingBoxDescent || fontStyle['font-size'] * scale * 0.2;
-        const inkAscent = metrics.actualBoundingBoxAscent || ascent;
-        const inkDescent = metrics.actualBoundingBoxDescent || 0;
-        const result = {
-            ascent: ascent / scale,
-            descent: descent / scale,
-            height: (ascent + descent) / scale,
-            inkCenterOffset: (inkAscent - inkDescent) / (2 * scale)
-        };
-        if (imageFontMetricsCache.size >= 500) imageFontMetricsCache.delete(imageFontMetricsCache.keys().next().value);
-        imageFontMetricsCache.set(key, result);
-        return result;
+  function styleSnapshotMatches(snapshot, style) {
+    if (!snapshot) return false;
+    if (snapshot.color !== style.color) return false;
+    if (snapshot.bold !== style.bold) return false;
+    if (snapshot.italic !== style.italic) return false;
+    if (snapshot.underline !== style.underline) return false;
+    if (snapshot.strike !== style.strike) return false;
+    if (snapshot.size !== style.size) return false;
+    if (snapshot.font !== style.font) return false;
+    if (snapshot.blur !== style.blur) return false;
+    const tags = Array.isArray(style.tags) ? style.tags : null;
+    const snapTags = snapshot.tags;
+    if (!tags) return snapTags.length === 0;
+    if (tags.length !== snapTags.length) return false;
+    for (let i = 0; i < tags.length; i++) {
+      if (tags[i] !== snapTags[i]) return false;
     }
+    return true;
+  }
 
-    function sameShapingStyle(a, b) {
-        return a.font === b.font && a.size === b.size &&
-            a.bold === b.bold && a.italic === b.italic &&
-            a.color === b.color && a.underline === b.underline && a.strike === b.strike;
-    }
-
-    const _hasOwn = Object.prototype.hasOwnProperty;
-
-    function splitShapingRuns(line, startGlobalIndex) {
-        const runs = [];
-        let current = null;
-        let globalIndex = startGlobalIndex;
-
-        for (const rc of line) {
-            if (!current || !sameShapingStyle(current.style, rc)) {
-                current = {
-                    chars: [],
-                    style: rc,
-                    startIndex: globalIndex
-                };
-                runs.push(current);
-            }
-            current.chars.push(rc);
-            globalIndex += 1;
-        }
-        return runs;
-    }
-
-    const charAdvanceCache = new Map();
-    const charAdvanceCacheLimit = 4000;
-
-    function charAdvanceCacheKey(fontStyle, letterSpacing, prevChar, char) {
-        return fontStyle.styleHash + '\u0001' + fontStyle['font-size'] + '\u0001' +
-            (letterSpacing || 0) + '\u0001' + (prevChar === undefined ? '' : prevChar) + '\u0001' + char;
-    }
-
-    function brokenNbspSpaceAdvance(measureCtx) {
-        const nbspAdvance = measureCtx.measureText('\u00A0').width;
-        const spaceAdvance = measureCtx.measureText('M M').width - measureCtx.measureText('MM').width;
-        return spaceAdvance > 0 && nbspAdvance < spaceAdvance * 0.5 ? spaceAdvance : null;
-    }
-
-    function measureCharsIndividually(measureCtx, run, letterSpacing) {
-        const missing = [];
-        for (let i = 0; i < run.chars.length; i++) {
-            const ch = run.chars[i].char === ' ' ? '\u00A0' : run.chars[i].char;
-            const prevCh = i > 0 ? (run.chars[i - 1].char === ' ' ? '\u00A0' : run.chars[i - 1].char) : undefined;
-            const key = charAdvanceCacheKey(run.fontStyle, letterSpacing, prevCh, ch);
-            if (!charAdvanceCache.has(key)) missing.push({
-                i,
-                prevCh,
-                ch,
-                key
-            });
-        }
-
-        if (missing.length) {
-            measureCtx.font = canvasFontString(run.fontStyle);
-            measureCtx.textBaseline = 'alphabetic';
-            const spacing = letterSpacing || 0;
-            const soloWidths = new Map();
-            let nbspReplacementAdvance;
-            for (let m = 0; m < missing.length; m++) {
-                const {
-                    prevCh,
-                    ch
-                } = missing[m];
-                let advance;
-                if (ch === '\u00A0' && nbspReplacementAdvance === undefined) {
-                    nbspReplacementAdvance = brokenNbspSpaceAdvance(measureCtx);
-                }
-                if (ch === '\u00A0' && nbspReplacementAdvance !== null) {
-                    advance = nbspReplacementAdvance + spacing;
-                } else if (prevCh === undefined) {
-                    advance = measureCtx.measureText(ch).width + spacing;
-                } else {
-                    let prevWidth = soloWidths.get(prevCh);
-                    if (prevWidth === undefined) {
-                        prevWidth = measureCtx.measureText(prevCh).width;
-                        soloWidths.set(prevCh, prevWidth);
-                    }
-                    const pairWidth = measureCtx.measureText(prevCh + ch).width;
-                    advance = (pairWidth - prevWidth) + spacing;
-                }
-                if (charAdvanceCache.size >= charAdvanceCacheLimit) {
-                    charAdvanceCache.delete(charAdvanceCache.keys().next().value);
-                }
-                charAdvanceCache.set(missing[m].key, advance);
-            }
-        }
-
-        const positions = new Array(run.chars.length);
-        let x = 0;
-        for (let i = 0; i < run.chars.length; i++) {
-            const ch = run.chars[i].char === ' ' ? '\u00A0' : run.chars[i].char;
-            const prevCh = i > 0 ? (run.chars[i - 1].char === ' ' ? '\u00A0' : run.chars[i - 1].char) : undefined;
-            const key = charAdvanceCacheKey(run.fontStyle, letterSpacing, prevCh, ch);
-            const advance = charAdvanceCache.get(key);
-            positions[i] = {
-                shapedX: x,
-                advance
-            };
-            x += advance;
-        }
-        run.positions = positions;
-        run.runWidth = x;
-    }
-
-    function measureShapedRuns(measureCtx, runs, letterSpacing) {
-        for (const run of runs) {
-            run.fontStyle = shapingFontStyle(run.style);
-            run.text = run.chars.map(rc => (rc.char === ' ' ? '\u00A0' : rc.char)).join('');
-            measureCharsIndividually(measureCtx, run, letterSpacing);
-            let x = 0;
-            for (let i = 0; i < run.chars.length; i++) {
-                const rc = run.chars[i];
-                const position = run.positions[i];
-                position.shapedX = x;
-                if (rc.image) {
-                    const image = requestImageCharacter(rc.image.reference);
-                    const metrics = imageFontMetrics(run.fontStyle);
-                    position.advance = (image.height ? image.width / image.height : 1) * metrics.height + (letterSpacing || 0);
-                }
-                x += position.advance;
-            }
-            run.runWidth = x;
-        }
-    }
-
-    function measureRichText(measureCtx, richChars, state) {
-        const hardLines = [
-            []
-        ];
-        for (const rc of richChars) {
-            if (rc.char === '\n') {
-                hardLines.push([]);
-            } else {
-                hardLines[hardLines.length - 1].push(rc);
-            }
-        }
-
-        const hardLineRunsCache = [];
-        let globalIndex = 0;
-        for (const line of hardLines) {
-            const runs = splitShapingRuns(line, globalIndex);
-            if (runs.length) measureShapedRuns(measureCtx, runs, state.letterSpacing);
-            for (const run of runs) {
-                for (let i = 0; i < run.chars.length; i++) {
-                    run.chars[i]._width = run.positions[i].advance * (run.chars[i].dimensionScaleX || 1);
-                }
-            }
-            hardLineRunsCache.push(runs);
-            globalIndex += line.length + 1;
-        }
-
-        const lines = [];
-        const lineWidths = [];
-        const lineRuns = [];
-        const charsByTag = new Map();
-
-        let maxWidth = 0;
-        const wrapLimit = state.maxWidth && state.maxWidth > 0 ? state.maxWidth : Infinity;
-        const wrappedLineSourceHardLine = [];
-        const lineSourceHardLine = [];
-
-        for (let hardLineIndex = 0; hardLineIndex < hardLines.length; hardLineIndex++) {
-            const hardLine = hardLines[hardLineIndex];
-            const linesBeforeThisHardLine = lines.length;
-            let currentLine = [];
-            let currentLineWidth = 0;
-
-            for (let i = 0; i < hardLine.length; i++) {
-                const rc = hardLine[i];
-                const w = rc._width;
-
-                if (currentLineWidth + w > wrapLimit && currentLine.length > 0) {
-                    let spaceIdx = -1;
-                    for (let j = currentLine.length - 1; j >= 0; j--) {
-                        if (currentLine[j].char === ' ' || currentLine[j].char === '-') {
-                            spaceIdx = j;
-                            break;
-                        }
-                    }
-
-                    if (spaceIdx !== -1 && spaceIdx < currentLine.length - 1) {
-                        const nextLineInitial = currentLine.splice(spaceIdx + 1);
-                        let nextLineWidth = 0;
-                        for (let k = 0; k < nextLineInitial.length; k++) {
-                            nextLineWidth += nextLineInitial[k]._width;
-                            if (nextLineInitial[k]._trailingCollapse) nextLineWidth += nextLineInitial[k]._trailingCollapse;
-                        }
-                        currentLineWidth -= nextLineWidth;
-
-                        lineSourceHardLine[lines.length] = hardLineIndex;
-                        lines.push(currentLine);
-                        lineWidths.push(currentLineWidth);
-                        if (currentLineWidth > maxWidth) maxWidth = currentLineWidth;
-
-                        currentLine = nextLineInitial;
-                        currentLineWidth = nextLineWidth;
-                    } else {
-                        lineSourceHardLine[lines.length] = hardLineIndex;
-                        lines.push(currentLine);
-                        lineWidths.push(currentLineWidth);
-                        if (currentLineWidth > maxWidth) maxWidth = currentLineWidth;
-
-                        currentLine = [];
-                        currentLineWidth = 0;
-                    }
-                }
-
-                currentLine.push(rc);
-                currentLineWidth += w;
-                if (rc._trailingCollapse) currentLineWidth += rc._trailingCollapse;
-            }
-
-            if (currentLine.length > 0) {
-                lineSourceHardLine[lines.length] = hardLineIndex;
-                lines.push(currentLine);
-                lineWidths.push(currentLineWidth);
-                if (currentLineWidth > maxWidth) maxWidth = currentLineWidth;
-            } else if (hardLine.length === 0) {
-                lineSourceHardLine[lines.length] = hardLineIndex;
-                lines.push([]);
-                lineWidths.push(0);
-            }
-
-            if (lines.length - linesBeforeThisHardLine === 1) {
-                wrappedLineSourceHardLine[linesBeforeThisHardLine] = hardLineIndex;
-            }
-
-        }
-
-        const lineListIndents = lines.map((line, lineIndex) => {
-            if (!state.listingPadding) return 0;
-            const sourceLine = hardLines[lineSourceHardLine[lineIndex]] || [];
-            const start = sourceLine.map(rc => rc.char).join('').match(/^\s*(?:\d+[.)]|[-–—'’])\s+/u);
-            return start ? state.baseStyle.size * 0.75 : 0;
-        });
-
-        const arrangementBounds = new Map();
-        for (const rc of richChars) {
-            if (!rc.arrangement || !rc.arrangementOffset) continue;
-            let bounds = arrangementBounds.get(rc.arrangement.id);
-            const halfAdvance = (rc._width || 0) / 2;
-            if (!bounds) {
-                bounds = {
-                    minX: rc.arrangementOffset.x - halfAdvance,
-                    maxX: rc.arrangementOffset.x + halfAdvance
-                };
-                arrangementBounds.set(rc.arrangement.id, bounds);
-            } else {
-                bounds.minX = Math.min(bounds.minX, rc.arrangementOffset.x - halfAdvance);
-                bounds.maxX = Math.max(bounds.maxX, rc.arrangementOffset.x + halfAdvance);
-            }
-        }
-
-        const lineTextWidths = [];
-        const lineBounds = [];
-        const lineArrangementYBounds = [];
-        const lineHasArrangement = [];
-        maxWidth = 0;
-        for (let li = 0; li < lines.length; li++) {
-            const line = lines[li];
-            const bounds = { minX: 0, maxX: 0 };
-            const yBounds = { minY: 0, maxY: 0 };
-            const arrangementStarts = new Map();
-            let hasArrangement = false;
-            let flowX = lineListIndents[li];
-            for (const rc of line) {
-                if (!rc.arrangementOffset) continue;
-                hasArrangement = true;
-                yBounds.minY = Math.min(yBounds.minY, rc.arrangementOffset.y);
-                yBounds.maxY = Math.max(yBounds.maxY, rc.arrangementOffset.y);
-            }
-            for (let ci = 0; ci < line.length; ci++) {
-                const rc = line[ci];
-                if (rc.arrangementOffset && rc.arrangement) {
-                    let start = arrangementStarts.get(rc.arrangement.id);
-                    if (start === undefined) {
-                        const arrangementBoundsForLine = arrangementBounds.get(rc.arrangement.id);
-                        if (!arrangementBoundsForLine) continue;
-                        start = flowX - arrangementBoundsForLine.minX;
-                        arrangementStarts.set(rc.arrangement.id, start);
-                        flowX += arrangementBoundsForLine.maxX - arrangementBoundsForLine.minX;
-                    }
-                    rc._flowCenterX = start + rc.arrangementOffset.x;
-                } else {
-                    rc._flowCenterX = flowX + (rc._width || 0) / 2;
-                    flowX += (rc._width || 0) + (rc._trailingCollapse || 0);
-                }
-            }
-            bounds.maxX = flowX;
-            lineTextWidths.push(flowX);
-            lineBounds.push(bounds);
-            lineArrangementYBounds.push(yBounds);
-            lineHasArrangement.push(hasArrangement);
-            lineWidths[li] = flowX;
-            maxWidth = Math.max(maxWidth, lineWidths[li]);
-        }
-
-        const lineHeight = state.baseStyle.size * state.lineSpacing;
-        const lineVerticalOffsets = new Array(lines.length).fill(0);
-        const lineImageHeightExtras = lines.map(line => {
-            let imageHeight = 0;
-            for (const rc of line) {
-                if (!rc.image) continue;
-                const metrics = imageFontMetrics(shapingFontStyle(rc));
-                imageHeight = Math.max(imageHeight, metrics.height * (rc.dimensionScaleY || 1));
-            }
-            return Math.max(0, imageHeight + state.baseStyle.size * 0.4 - lineHeight);
-        });
-        if (lineImageHeightExtras.length) lineVerticalOffsets[0] = lineImageHeightExtras[0] / 2;
-        for (let li = 1; li < lines.length; li++) {
-            const previousBounds = lineArrangementYBounds[li - 1];
-            const currentBounds = lineArrangementYBounds[li];
-            const extraSpacing = Math.max(0, currentBounds.maxY - previousBounds.minY);
-            lineVerticalOffsets[li] = lineVerticalOffsets[li - 1] + extraSpacing +
-                (lineImageHeightExtras[li - 1] + lineImageHeightExtras[li]) / 2;
-        }
-        let contentMinY = Infinity;
-        let contentMaxY = -Infinity;
-        for (let li = 0; li < lines.length; li++) {
-            const lineCenterY = li * lineHeight + lineVerticalOffsets[li] + lineHeight / 2;
-            const bounds = lineArrangementYBounds[li];
-            const lineHalfHeight = (lineHeight + lineImageHeightExtras[li]) / 2;
-            contentMinY = Math.min(contentMinY, lineCenterY - bounds.maxY - lineHalfHeight);
-            contentMaxY = Math.max(contentMaxY, lineCenterY - bounds.minY + lineHalfHeight);
-        }
-        const totalHeight = lines.length ? contentMaxY - contentMinY : 0;
-        const lineVerticalOriginOffset = lines.length ?
-            totalHeight / 2 - (contentMinY + contentMaxY) / 2 :
-            0;
-
-        globalIndex = 0;
-        let hardLineIndex = 0;
-        let charsProcessed = 0;
-
-        for (let li = 0; li < lines.length; li++) {
-            const line = lines[li];
-            const sourceHardLine = wrappedLineSourceHardLine[li];
-            const runs = sourceHardLine !== undefined ?
-                hardLineRunsCache[sourceHardLine] :
-                splitShapingRuns(line, globalIndex);
-
-            let runStartX = lineListIndents[li];
-            for (const run of runs) {
-                run.fontStyle = shapingFontStyle(run.style);
-                run.runStartX = runStartX;
-                run.positions = [];
-                let charX = 0;
-                for (let i = 0; i < run.chars.length; i++) {
-                    const rc = run.chars[i];
-                    const w = rc._width;
-                    run.positions.push({
-                        shapedX: charX,
-                        advance: w
-                    });
-                    addTagIndex(charsByTag, run.startIndex + i, rc.tags);
-                    const cursorAdvance = rc._trailingCollapse ? w + rc._trailingCollapse : w;
-                    charX += cursorAdvance;
-                    runStartX += cursorAdvance;
-                }
-                run.runWidth = runStartX - run.runStartX;
-            }
-
-            lineRuns.push(runs);
-            globalIndex += line.length;
-            charsProcessed += line.length;
-
-            if (charsProcessed >= hardLines[hardLineIndex].length) {
-                globalIndex++;
-                charsProcessed = 0;
-                hardLineIndex++;
-            }
-        }
-
-        let maxShadowExtent = 0;
-        for (const rc of richChars) {
-            const charShadow = rc.shadow;
-            if (!charShadow) continue;
-            const extentX = Scratch.Cast.toNumber(charShadow.blur) * 3 + Math.abs(Scratch.Cast.toNumber(charShadow.offsetX));
-            const extentY = Scratch.Cast.toNumber(charShadow.blur) * 3 + Math.abs(Scratch.Cast.toNumber(charShadow.offsetY));
-            if (extentX > maxShadowExtent) maxShadowExtent = extentX;
-            if (extentY > maxShadowExtent) maxShadowExtent = extentY;
-        }
-
-        let maxBorderExtent = 0;
-        for (const rc of richChars) {
-            const charBorder = rc.border;
-            if (!charBorder) continue;
-            const size = Scratch.Cast.toNumber(charBorder.size);
-            if (size > maxBorderExtent) maxBorderExtent = size;
-        }
-
-        let maxBlurExtent = 0;
-        for (const rc of richChars) {
-            const extent = (Scratch.Cast.toNumber(rc.blur) / 100) * (rc.size || base.size) * 2.5;
-            if (extent > maxBlurExtent) maxBlurExtent = extent;
-        }
-
-        let arrangementExtentX = 0;
-        let arrangementExtentY = 0;
-        for (const rc of richChars) {
-            if (!rc.arrangementOffset) continue;
-            arrangementExtentX = Math.max(arrangementExtentX, Math.abs(rc.arrangementOffset.x));
-            arrangementExtentY = Math.max(arrangementExtentY, Math.abs(rc.arrangementOffset.y));
-        }
-
-        return {
-            lines,
-            lineWidths,
-            lineTextWidths,
-            lineBounds,
-            lineHasArrangement,
-            lineVerticalOffsets,
-            lineVerticalOriginOffset,
-            totalHeight,
-            maxWidth,
-            lineRuns,
-            charsByTag,
-            maxShadowExtent,
-            maxBorderExtent,
-            maxBlurExtent,
-            dimensions: richChars.dimensions,
-            arrangementExtentX,
-            arrangementExtentY,
-            hasArrangement: arrangementExtentX > 0 || arrangementExtentY > 0 || richChars.some(rc => !!rc.arrangementOffset)
-        };
-    }
-
-    function getLineAlignmentShift(align, effectiveWidth, bounds) {
-        if (align === 'left' || align === 'justify') return -effectiveWidth / 2 - bounds.minX;
-        if (align === 'right') return effectiveWidth / 2 - bounds.maxX;
-        return -(bounds.minX + bounds.maxX) / 2;
-    }
-
-    function clearTypingBox(state) {
-        state.typingFullRaw = null;
-        state.typingBoxKey = null;
-        state.typingBoxWidth = 0;
-        state.typingBoxHeight = 0;
-        state.typingBoxLineWidths = null;
-        state.typingBoxGradientSpans = null;
-    }
-
-    function shapeKeyForText(state, rawText) {
-        const prev = state.rawText;
-        state.rawText = rawText;
-        const key = getShapeKey(state);
-        state.rawText = prev;
-        return key;
-    }
-
-    function getGlyphShapeForFontStyle(char, fontStyleObj) {
-        const imageInfo = imageCharacterTokens.get(char);
-        if (imageInfo) {
-            const image = requestImageCharacter(imageInfo.reference);
-            const scale = Math.max(1, destScale);
-            const key = fontStyleObj['font-size'] + '\u0001' + scale;
-            const cached = image.shapes.get(key);
-            if (cached) return cached;
-            const metrics = imageFontMetrics(fontStyleObj, scale);
-            const height = Math.max(1, Math.round(metrics.height * scale));
-            const width = Math.max(1, Math.round(height * (image.height ? image.width / image.height : 1)));
-            const canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(width, height) : document.createElement('canvas');
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext('2d');
-            ctx.imageSmoothingEnabled = globalImageSmoothing;
-            if (image.canvas) ctx.drawImage(image.canvas, 0, 0, width, height);
-            const shape = {
-                canvas,
-                tinted: new Map(),
-                shadows: new Map(),
-                blurred: new Map(),
-                advance: width / scale,
-                baselineOriginXEm: 0,
-                baselineOriginYEm: height / (2 * scale) + (metrics.ascent - metrics.descent) / 2,
-                fontAscentEm: metrics.ascent,
-                fontDescentEm: metrics.descent,
-                isColorGlyph: true,
-                isImage: true,
-                bytes: width * height * 4
-            };
-            image.shapes.set(key, shape);
-            return shape;
-        }
-        return getGlyphShape(
-            char,
-            fontStyleObj['font-family'],
-            fontStyleObj['font-size'],
-            fontStyleObj['font-weight'],
-            fontStyleObj['font-style']
+  function applyCharacterStyleOverrides(chars, overrides) {
+    const families = chars.families;
+    for (const index in overrides) {
+      const char = chars[index];
+      const override = overrides[index];
+      if (!char || !override) continue;
+      if (override.color !== undefined) char.color = override.color;
+      if (override.bold !== undefined) char.bold = override.bold;
+      if (override.italic !== undefined) char.italic = override.italic;
+      if (override.underline !== undefined) char.underline = override.underline;
+      if (override.strike !== undefined) char.strike = override.strike;
+      if (override.size !== undefined) char.size = override.size;
+      if (override.font !== undefined) char.font = override.font;
+      if (override.blur !== undefined) char.blur = override.blur;
+      if (Number.isFinite(override.dimensionOffsetX))
+        char.dimensionScaleX = Math.max(
+          0.01,
+          (char.size + override.dimensionOffsetX) / char.size
         );
-    }
-
-    function computeFinalGradientSpans(state, measured) {
-        const spans = new Map();
-        if (!measured.lines.length) return spans;
-
-        const lineHeight = state.baseStyle.size * state.lineSpacing;
-        const totalHeight = measured.totalHeight;
-        const textStartY = -totalHeight / 2;
-        const effectiveWidth = Math.max(
-            state.maxWidth && state.maxWidth > 0 ? state.maxWidth : measured.maxWidth,
-            measured.maxWidth
+      if (Number.isFinite(override.dimensionOffsetY))
+        char.dimensionScaleY = Math.max(
+          0.01,
+          (char.size + override.dimensionOffsetY) / char.size
         );
+      if (families) families.add(override.font);
+    }
+  }
 
-        let groupOccurrenceIndex = null;
-        let groupChars = null;
-        let box = emptyAABB();
+  function characterStyleFromJSON(value, base) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      return null;
+    const style = characterStyleSnapshot(base);
+    if (typeof value.color === "string") style.color = value.color;
+    if (typeof value.bold === "boolean") style.bold = value.bold;
+    if (typeof value.italic === "boolean") style.italic = value.italic;
+    if (typeof value.underline === "boolean") style.underline = value.underline;
+    if (typeof value.strike === "boolean") style.strike = value.strike;
+    if (Number.isFinite(value.size)) style.size = Math.max(1, value.size);
+    if (typeof value.font === "string") style.font = value.font;
+    if (Number.isFinite(value.blur)) style.blur = clampPercent(value.blur);
+    if (
+      Array.isArray(value.tags) &&
+      value.tags.every((tag) => typeof tag === "string")
+    ) {
+      style.tags = value.tags.slice();
+    }
+    return style;
+  }
 
-        const flushGroup = () => {
-            if (!groupChars || !groupChars.length) return;
-            if (aabbIsFinite(box)) {
-                const spanW = Math.max(1, box.maxX - box.minX);
-                const spanH = Math.max(1, box.maxY - box.minY);
-                for (const gc of groupChars) {
-                    spans.set(gc.charIndex, {
-                        spanW,
-                        spanH,
-                        localOffsetXPx: gc.px - box.minX,
-                        localOffsetYPx: gc.py - box.minY
-                    });
-                }
-            }
-            groupOccurrenceIndex = null;
-            groupChars = null;
-            box = emptyAABB();
-        };
+  let stripMarkupCacheKey = null;
+  let stripMarkupCacheValue = null;
 
-        for (let li = 0; li < measured.lines.length; li++) {
-            const runs = measured.lineRuns[li];
-            const textLineW = measured.lineTextWidths[li];
-            const lineBounds = measured.lineBounds[li];
-            const bounds = {
-                minX: lineBounds.minX,
-                maxX: Math.max(lineBounds.maxX, textLineW)
-            };
-            const lineShift = getLineAlignmentShift(state.align, effectiveWidth, bounds);
-            const lineHasArrangement = measured.lineHasArrangement[li];
-            const lineX = lineShift;
+  function stripMarkup(text) {
+    if (text === stripMarkupCacheKey) return stripMarkupCacheValue;
+    const markup = prepareImageMarkup(text);
+    let result = "";
+    let lastIndex = 0;
+    let match;
+    while ((match = findNextTag(markup, lastIndex)) !== null) {
+      result += markup.slice(lastIndex, match.index);
+      result += unescapeTagBackslashPairs(match[1]);
+      lastIndex = match.index + match[0].length;
+    }
+    result = unescapeTagEscapes(result + markup.slice(lastIndex));
+    stripMarkupCacheKey = text;
+    stripMarkupCacheValue = result;
+    return result;
+  }
 
-            const baseCenterY = textStartY + measured.lineVerticalOriginOffset +
-                (li * lineHeight) + measured.lineVerticalOffsets[li] + lineHeight * 0.5;
+  function defaultBaseStyle() {
+    return {
+      color: "#9966ff",
+      bold: false,
+      italic: false,
+      underline: false,
+      strike: false,
+      size: 32,
+      font: handwritingId,
+      blur: 0,
+      customTags: [],
+      gradient: null,
+      gradientSpanId: null,
+      shadow: null,
+      border: null,
+      layer: 0,
+      effects: null,
+    };
+  }
 
-            for (const run of runs) {
-                const runOriginX = lineX + run.runStartX;
+  const waitRe = /(?<!\\)((?:\\\\)*)\[wait=([0-9]*\.?[0-9]+)\]/gi;
 
-                for (let i = 0; i < run.chars.length; i++) {
-                    const rc = run.chars[i];
-                    const pos = run.positions[i];
-                    const occurrenceIndex = rc.gradient ? rc.gradientOccurrenceIndex : -1;
+  let splitWaitStagesCacheKey = null;
+  let splitWaitStagesCacheValue = null;
 
-                    if (occurrenceIndex == null || occurrenceIndex < 0) {
-                        flushGroup();
-                        continue;
-                    }
+  function splitWaitStages(text) {
+    if (text === splitWaitStagesCacheKey) return splitWaitStagesCacheValue;
+    waitRe.lastIndex = 0;
+    const stages = [];
+    let i = 0;
+    let match;
+    let textSoFar = "";
+    while ((match = waitRe.exec(text)) !== null) {
+      textSoFar += text.slice(i, match.index) + match[1];
+      stages.push({
+        text: textSoFar,
+        waitAfter: Math.max(0, Scratch.Cast.toNumber(match[2])),
+      });
+      i = match.index + match[0].length;
+    }
+    textSoFar += text.slice(i);
+    stages.push({
+      text: textSoFar,
+      waitAfter: 0,
+    });
+    splitWaitStagesCacheKey = text;
+    splitWaitStagesCacheValue = stages;
+    return stages;
+  }
 
-                    if (groupOccurrenceIndex !== occurrenceIndex) {
-                        flushGroup();
-                        groupOccurrenceIndex = occurrenceIndex;
-                        groupChars = [];
-                    }
+  function defaultState() {
+    return {
+      rawText: "",
+      totalRawText: "",
+      finalText: "",
+      visible: false,
+      baseStyle: defaultBaseStyle(),
+      align: "center",
+      smoothing: true,
+      mapMasksToStageCoordinates: false,
+      maskTiling: maskTilingDefault,
+      cullOffscreen: true,
+      cullRegion: null,
+      cullBounds: null,
+      emojiMode: 1,
+      growDownwardOnly: false,
+      letterSpacing: 0,
+      lineSpacing: 1.2,
+      listingPadding: true,
+      lineHeightUsesDefaultSize: false,
+      wordWrap: true,
+      typingSpeeds: {
+        default: 0.05,
+        symbols: 0.05,
+        punctuation: 0.15,
+        numbers: 0.05,
+      },
+      customTypingSpeeds: {},
+      maxWidth: null,
+      maxHeight: null,
+      textShadow: {
+        enabled: false,
+        color: "#000000",
+        opacity: 50,
+        blur: 8,
+        offsetX: 0,
+        offsetY: 0,
+      },
+      textBackground: {
+        enabled: false,
+        color: "#000000",
+        opacity: 50,
+        radius: 8,
+        padding: 8,
+      },
+      textBackgroundBorder: {
+        color: "#000000",
+        size: 0,
+        roundness: 100,
+      },
+      textBorder: {
+        enabled: false,
+        color: "#000000",
+        opacity: 100,
+        size: 2,
+      },
+      charOverrides: {},
+      charOverridesVersion: 0,
+      charEffects: {},
+      charTransformsVersion: 0,
+      animationDirtyIndices: new Set(),
+      animationDirtyVersion: 0,
+      animationDirtyBaseVersion: 0,
+      resetCharTransformsOnText: true,
+      charStyleOverrides: {},
+      charStyleOverridesVersion: 0,
+      charMasks: {},
+      charMasksVersion: 0,
+      charMaskGeometryVersion: 0,
+      typingControl: null,
+      skinId: null,
+      drawableWidth: 0,
+      drawableHeight: 0,
+      charBoxes: [],
+      charsByTag: new Map(),
+      shapeKey: null,
+      layoutKey: null,
+      layout: null,
+      charBoxesLayout: null,
+      paintOps: null,
+      paintOpsByCharIndex: null,
+      paintOpsKey: null,
+      paintOpsGeometryKey: null,
+      paintOpsTransformsVersion: 0,
+      paintOpsMasksVersion: 0,
+      paintOpsLayout: null,
+      paintDirty: true,
+      paintFingerprint: null,
+      renderInFlight: false,
+      renderQueued: false,
+      lastFamiliesKey: null,
+      lastFontDefs: "",
+      revealToken: 0,
+      fontsPendingAtMeasure: false,
+      hasPaintedOnce: false,
+      taggedIndicesCache: null,
+      taggedIndicesCacheKey: null,
+      taggedEntriesCache: null,
+      taggedEntriesCacheKey: null,
+      charLineIndicesCache: null,
+      charLineIndicesCacheKey: null,
+      wordSpansCache: null,
+      wordSpansCacheKey: null,
+      paintOpPool: [],
+      renderResolution: "global",
+      typingFullRaw: null,
+      typingBoxKey: null,
+      typingBoxWidth: 0,
+      typingBoxHeight: 0,
+      typingBoxLineWidths: null,
+      typingBoxGradientSpans: null,
+      isTyping: false,
+    };
+  }
 
-                    const ch = rc.char === ' ' ? '\u00A0' : rc.char;
-                    const charIndex = run.startIndex + i;
-                    if (ch === '\u00A0' || ch === '') {
-                        groupChars.push({ charIndex, px: 0, py: 0 });
-                        continue;
-                    }
+  function getShapeKey(state) {
+    const base = state.baseStyle;
+    return [
+      state.rawText,
+      state.listingPadding ? 1 : 0,
+      state.lineHeightUsesDefaultSize ? 1 : 0,
+      state.wordWrap === false ? 0 : 1,
+      base.color,
+      base.bold ? 1 : 0,
+      base.italic ? 1 : 0,
+      base.underline ? 1 : 0,
+      base.strike ? 1 : 0,
+      base.size,
+      base.font,
+      state.letterSpacing,
+      state.lineSpacing,
+      state.maxWidth || 0,
+      state.maxHeight || 0,
+      state.charStyleOverridesVersion,
+    ].join("\u0001");
+  }
 
-                    const shape = getGlyphShapeForFontStyle(ch, run.fontStyle);
-                    if (!shape) continue;
+  function resolveSpriteTarget(sprite, util) {
+    const self = util.target;
+    if (sprite === "_myself_") return self;
+    if (self && !self.isStage && self.getName() === sprite) return self;
+    return runtime.getSpriteTargetByName(sprite);
+  }
 
-                    const charCenterX = lineHasArrangement ?
-                        lineShift + rc._flowCenterX :
-                        runOriginX + pos.shapedX + pos.advance / 2;
-                    const charCenterY = baseCenterY - (rc.arrangementOffset ? rc.arrangementOffset.y : 0);
-                    const advanceCenterXEm = shape.baselineOriginXEm + shape.advance / 2;
-                    const baselineYFromLineCenter = (shape.fontAscentEm - shape.fontDescentEm) / 2;
-                    const dimensionScaleX = rc.dimensionScaleX || 1;
-                    const dimensionScaleY = rc.dimensionScaleY || 1;
-                    const drawXEm = charCenterX - advanceCenterXEm * dimensionScaleX;
-                    const drawYEm = charCenterY + baselineYFromLineCenter - shape.baselineOriginYEm * dimensionScaleY;
-                    const px = Math.round(drawXEm * destScale);
-                    const py = Math.round(drawYEm * destScale);
-                    const w = shape.canvas.width;
-                    const h = shape.canvas.height;
-                    const scaledMinX = px;
-                    const scaledMaxX = px + w * dimensionScaleX;
-                    const padYPx = (shape.baselineOriginYEm - shape.fontAscentEm) * destScale;
-                    const inkTop = py + padYPx * dimensionScaleY;
-                    const inkBottom = py + (h - padYPx) * dimensionScaleY;
+  function getState(target) {
+    let state = target.getCustomState(stateKey);
+    if (!state) {
+      state = defaultState();
+      target.setCustomState(stateKey, state);
+      installFencePatch(renderer);
+    } else if (!state.iiMigrated) {
+      const defaults = defaultState();
+      state.textShadow = Object.assign(
+        defaults.textShadow,
+        state.textShadow || {}
+      );
+      state.textBackground = Object.assign(
+        defaults.textBackground,
+        state.textBackground || {}
+      );
+      state.textBackgroundBorder = Object.assign(
+        defaults.textBackgroundBorder,
+        state.textBackgroundBorder || {}
+      );
+      state.textBorder = Object.assign(
+        defaults.textBorder,
+        state.textBorder || {}
+      );
+      state.typingSpeeds = Object.assign(
+        defaults.typingSpeeds,
+        state.typingSpeeds || {}
+      );
+      state.customTypingSpeeds = Object.assign(
+        {},
+        state.customTypingSpeeds || {}
+      );
+      state.smoothing =
+        state.smoothing === undefined
+          ? defaults.smoothing
+          : Scratch.Cast.toBoolean(state.smoothing);
+      state.listingPadding =
+        state.listingPadding === undefined
+          ? defaults.listingPadding
+          : Scratch.Cast.toBoolean(state.listingPadding);
+      state.lineHeightUsesDefaultSize =
+        state.lineHeightUsesDefaultSize === undefined
+          ? defaults.lineHeightUsesDefaultSize
+          : Scratch.Cast.toBoolean(state.lineHeightUsesDefaultSize);
+      state.wordWrap =
+        state.wordWrap === undefined
+          ? defaults.wordWrap
+          : Scratch.Cast.toBoolean(state.wordWrap);
+      if (
+        !["global", "native", "1x", "2x", "3x", "4x"].includes(
+          state.renderResolution
+        )
+      )
+        state.renderResolution = defaults.renderResolution;
+      state.mapMasksToStageCoordinates =
+        state.mapMasksToStageCoordinates === undefined
+          ? defaults.mapMasksToStageCoordinates
+          : Scratch.Cast.toBoolean(state.mapMasksToStageCoordinates);
+      if (
+        !Object.prototype.hasOwnProperty.call(maskTilingModes, state.maskTiling)
+      )
+        state.maskTiling = defaults.maskTiling;
+      state.cullOffscreen =
+        state.cullOffscreen === undefined
+          ? defaults.cullOffscreen
+          : Scratch.Cast.toBoolean(state.cullOffscreen);
+      if (state.emojiMode !== 1 && state.emojiMode !== 2)
+        state.emojiMode = defaults.emojiMode;
+      state.growDownwardOnly =
+        state.growDownwardOnly === undefined
+          ? defaults.growDownwardOnly
+          : Scratch.Cast.toBoolean(state.growDownwardOnly);
+      state.charStyleOverrides = Object.assign(
+        {},
+        state.charStyleOverrides || {}
+      );
+      state.resetCharTransformsOnText =
+        state.resetCharTransformsOnText === undefined
+          ? defaults.resetCharTransformsOnText
+          : Scratch.Cast.toBoolean(state.resetCharTransformsOnText);
+      if (typeof state.charStyleOverridesVersion !== "number")
+        state.charStyleOverridesVersion = 0;
+      if (typeof state.charTransformsVersion !== "number")
+        state.charTransformsVersion = 0;
+      if (typeof state.paintOpsTransformsVersion !== "number")
+        state.paintOpsTransformsVersion = 0;
+      if (typeof state.paintOpsMasksVersion !== "number")
+        state.paintOpsMasksVersion = 0;
+      if (!(state.animationDirtyIndices instanceof Set))
+        state.animationDirtyIndices = new Set();
+      if (state.typingControl !== "skip" && state.typingControl !== "stop")
+        state.typingControl = null;
+      state.iiMigrated = true;
+    }
+    if (!(state.animationDirtyIndices instanceof Set))
+      state.animationDirtyIndices = new Set();
+    if (
+      state.renderResolution !== "global" &&
+      !renderResolutionModes.includes(state.renderResolution)
+    )
+      state.renderResolution = "global";
+    if (state.listingPadding === undefined) state.listingPadding = true;
+    if (state.lineHeightUsesDefaultSize === undefined)
+      state.lineHeightUsesDefaultSize = false;
+    if (state.wordWrap === undefined) state.wordWrap = true;
+    if (state.mapMasksToStageCoordinates === undefined)
+      state.mapMasksToStageCoordinates = false;
+    if (
+      !Object.prototype.hasOwnProperty.call(maskTilingModes, state.maskTiling)
+    )
+      state.maskTiling = maskTilingDefault;
+    return state;
+  }
 
-                    groupChars.push({ charIndex, px, py });
-                    expandAABBToPoint(box, scaledMinX, inkTop);
-                    expandAABBToPoint(box, scaledMaxX, inkBottom);
-                }
-            }
+  const typingPunctuation = ".,!?;:…";
+  const typingSymbols = "@#$%^&*+=<>/\\|~`_-()[]{}";
+
+  function typingGroupForCharacter(char) {
+    if (/^[0-9]$/.test(char)) return "numbers";
+    if (typingPunctuation.includes(char)) return "punctuation";
+    if (typingSymbols.includes(char)) return "symbols";
+    return "default";
+  }
+
+  function typingDelayForCharacter(state, char) {
+    if (_hasOwn.call(state.customTypingSpeeds, char))
+      return state.customTypingSpeeds[char];
+    return state.typingSpeeds[typingGroupForCharacter(char)];
+  }
+
+  // double backslash escapes
+  function decodeInlineEscapes(text) {
+    text = Scratch.Cast.toString(text);
+    let result = "";
+    for (let i = 0; i < text.length; i++) {
+      const char = text[i];
+      if (char !== "\\" || i + 1 >= text.length) {
+        result += char;
+        continue;
+      }
+      const next = text[i + 1];
+      if (next === "\\") {
+        result += "\\";
+        i++;
+      } else if (next === "n") {
+        result += "\n";
+        i++;
+      } else if (next === "r") {
+        result += "\r";
+        i++;
+      } else if (next === "t") {
+        result += "\t";
+        i++;
+      } else {
+        result += char;
+      }
+    }
+    return result;
+  }
+
+  function splitTypingSteps(text) {
+    const steps = [];
+    let lastIndex = 0;
+    let match;
+
+    const addCharacters = (value) => {
+      const addPlainCharacters = (plain) => {
+        for (const char of splitGraphemes(plain)) {
+          steps.push({ content: char, char });
         }
-        flushGroup();
+      };
+      const images = /(\\*)\{([^{}]+)\}/g;
+      let last = 0;
+      let imageMatch;
+      while ((imageMatch = images.exec(value)) !== null) {
+        if (
+          imageMatch[1].length % 2 === 1 ||
+          !parseImageMarkupContent(imageMatch[2])
+        )
+          continue;
+        addPlainCharacters(value.slice(last, imageMatch.index));
+        steps.push({
+          content: imageMatch[0],
+          char: imageMatch[1] ? "\\" : null,
+          image: !imageMatch[1],
+        });
+        last = images.lastIndex;
+      }
+      addPlainCharacters(value.slice(last));
+    };
 
-        return spans;
-    }
-
-    function ensureTypingBox(state) {
-        if (!state.typingFullRaw) return;
-        const key = shapeKeyForText(state, state.typingFullRaw);
-        if (state.typingBoxKey === key) return;
-        const richChars = parseRichText(state.typingFullRaw, state.baseStyle);
-        applyCharacterStyleOverrides(richChars, state.charStyleOverrides);
-        const measured = measureRichText(glyphMeasureCtx, richChars, state);
-        state.typingBoxKey = key;
-        state.typingBoxWidth = measured.maxWidth;
-        state.typingBoxHeight = measured.totalHeight;
-        state.typingBoxLineWidths = measured.lineWidths;
-        state.typingBoxGradientSpans = computeFinalGradientSpans(state, measured);
-    }
-
-    function getExactTextDimensions(state) {
-        const richChars = parseRichText(state.rawText, state.baseStyle);
-        applyCharacterStyleOverrides(richChars, state.charStyleOverrides);
-        const measured = measureRichText(glyphMeasureCtx, richChars, state);
-        let width = measured.maxWidth;
-        let height = measured.totalHeight;
-
-        ensureTypingBox(state);
-        if (state.typingBoxWidth > width) width = state.typingBoxWidth;
-        if (state.typingBoxHeight > height) height = state.typingBoxHeight;
-
-        if (state.maxWidth && state.maxWidth > 0) width = Math.min(width, state.maxWidth);
-        if (state.maxHeight && state.maxHeight > 0) height = Math.min(height, state.maxHeight);
-        return {
-            width,
-            height
-        };
-    }
-
-    function getExactTextDimensionsForTarget(target) {
-        const state = getState(target);
-        return getExactTextDimensions(state);
-    }
-
-    function fingerprintPaintOps(paintOps, docW, docH, align, dimensions) {
-        let hash = (docW * 2654435761) ^ (docH * 40503);
-        hash = (hash * 33) ^ hashString(align);
-        if (dimensions) {
-            hash = (hash * 33) ^ ((dimensions.width * 1000) | 0);
-            hash = (hash * 33) ^ ((dimensions.height * 1000) | 0);
-        }
-        hash = (hash * 33) ^ paintOps.length;
-        for (let i = 0; i < paintOps.length; i++) {
-            const op = paintOps[i];
-            hash = (hash * 33) ^ hashString(op.text);
-            hash = (hash * 33) ^ Math.round(op.x * destScale * 4);
-            hash = (hash * 33) ^ Math.round(op.y * destScale * 4);
-            hash = (hash * 33) ^ ((op.rotation * 100) | 0);
-            hash = (hash * 33) ^ ((op.opacity * 1000) | 0);
-            hash = (hash * 33) ^ ((op.scale * 1000) | 0);
-            hash = (hash * 33) ^ hashString(op.color);
-            hash = (hash * 33) ^ op.font.styleHash;
-            hash = (hash * 33) ^ ((op.font['font-size'] * 100) | 0);
-            hash = (hash * 33) ^ ((op.letterSpacing * 100) | 0);
-            hash = (hash * 33) ^ (op.underline ? 1 : 0);
-            hash = (hash * 33) ^ (op.strike ? 1 : 0);
-            hash = (hash * 33) ^ ((op.blur * 100) | 0);
-            hash = (hash * 33) ^ ((op.layer * 100) | 0);
-            hash = (hash * 33) ^ (op.fx ? op.fx.hash : 0x7e7e);
-            hash = fingerprintMaskInto(hash, op.mask);
-            hash = fingerprintGradientInto(hash, op.gradient);
-            hash = fingerprintShadowInto(hash, op.shadow);
-            hash = fingerprintBorderInto(hash, op.border);
-        }
-        return hash | 0;
-    }
-
-    function fingerprintBorderInto(hash, border) {
-        if (border) {
-            hash = (hash * 33) ^ hashString(border.color);
-            hash = (hash * 33) ^ ((border.opacity * 100) | 0);
-            hash = (hash * 33) ^ ((border.size * 100) | 0);
+    while ((match = findNextTag(text, lastIndex)) !== null) {
+      addCharacters(text.slice(lastIndex, match.index));
+      const tag = match[3].toLowerCase();
+      const value = match[4];
+      if (selfClosingTags.indexOf(tag) !== -1) {
+        if (tag === "wait") {
+          if (match[1]) {
+            steps.push({
+              content: match[0],
+              char: "\\",
+            });
+          }
+          steps.push({
+            content: "",
+            char: null,
+            wait: Math.max(0, Scratch.Cast.toNumber(value)),
+          });
         } else {
-            hash = (hash * 33) ^ 0x3c3c;
+          steps.push({
+            content: match[0],
+            char: match[1] ? "\\" : null,
+          });
         }
-        return hash;
+      } else {
+        steps.push({
+          content: match[0],
+          char: match[1] ? "\\" : null,
+        });
+      }
+      lastIndex = match.index + match[0].length;
     }
+    addCharacters(text.slice(lastIndex));
+    return steps;
+  }
 
-    function fingerprintShadowInto(hash, shadow) {
-        if (shadow) {
-            hash = (hash * 33) ^ hashString(shadow.color);
-            hash = (hash * 33) ^ ((shadow.opacity * 100) | 0);
-            hash = (hash * 33) ^ ((shadow.blur * 100) | 0);
-            hash = (hash * 33) ^ ((shadow.offsetX * 100) | 0);
-            hash = (hash * 33) ^ ((shadow.offsetY * 100) | 0);
-        } else {
-            hash = (hash * 33) ^ 0x5a5a;
-        }
-        return hash;
+  function exportTextSettings(state) {
+    return JSON.stringify({
+      version: 1,
+      baseStyle: {
+        color: state.baseStyle.color,
+        bold: state.baseStyle.bold,
+        italic: state.baseStyle.italic,
+        underline: state.baseStyle.underline,
+        strike: state.baseStyle.strike,
+        size: state.baseStyle.size,
+        font: state.baseStyle.font,
+      },
+      align: state.align,
+      smoothing: state.smoothing,
+      renderResolution: state.renderResolution,
+      mapMasksToStageCoordinates: state.mapMasksToStageCoordinates,
+      maskTiling: state.maskTiling,
+      cullOffscreen: state.cullOffscreen,
+      emojiMode: state.emojiMode,
+      growDownwardOnly: state.growDownwardOnly,
+      resetCharTransformsOnText: state.resetCharTransformsOnText,
+      letterSpacing: state.letterSpacing,
+      lineSpacing: state.lineSpacing,
+      listingPadding: state.listingPadding,
+      lineHeightUsesDefaultSize: state.lineHeightUsesDefaultSize,
+      wordWrap: state.wordWrap,
+      typingSpeeds: Object.assign({}, state.typingSpeeds),
+      customTypingSpeeds: Object.assign({}, state.customTypingSpeeds),
+      maxWidth: state.maxWidth,
+      maxHeight: state.maxHeight,
+      textShadow: Object.assign({}, state.textShadow),
+      textBackground: Object.assign({}, state.textBackground),
+      textBackgroundBorder: Object.assign({}, state.textBackgroundBorder),
+      textBorder: Object.assign({}, state.textBorder),
+    });
+  }
+
+  function applyTextSettings(state, settings) {
+    if (!settings || typeof settings !== "object" || Array.isArray(settings))
+      return false;
+
+    const base = settings.baseStyle;
+    if (base && typeof base === "object" && !Array.isArray(base)) {
+      if (typeof base.color === "string") state.baseStyle.color = base.color;
+      if (typeof base.bold === "boolean") state.baseStyle.bold = base.bold;
+      if (typeof base.italic === "boolean")
+        state.baseStyle.italic = base.italic;
+      if (typeof base.underline === "boolean")
+        state.baseStyle.underline = base.underline;
+      if (typeof base.strike === "boolean")
+        state.baseStyle.strike = base.strike;
+      if (Number.isFinite(base.size))
+        state.baseStyle.size = Math.max(1, base.size);
+      if (typeof base.font === "string") state.baseStyle.font = base.font;
     }
-
-    function fingerprintGradientInto(hash, gradient) {
-        if (gradient) {
-            hash = (hash * 33) ^ ((gradient.angle * 100) | 0);
-            hash = (hash * 33) ^ hashString(gradient.type || gradientTypeLinear);
-            for (let c = 0; c < gradient.colors.length; c++) {
-                hash = (hash * 33) ^ hashString(gradient.colors[c]);
-            }
-        } else {
-            hash = (hash * 33) ^ 0xa5a5;
-        }
-        return hash;
+    if (
+      settings.align === "left" ||
+      settings.align === "center" ||
+      settings.align === "right" ||
+      settings.align === "justify"
+    ) {
+      state.align = settings.align;
     }
-
-    function fingerprintMaskOps(paintOps, docW, docH) {
-        let hash = (docW * 2654435761) ^ (docH * 40503);
-        hash = (hash * 33) ^ paintOps.length;
-        for (let i = 0; i < paintOps.length; i++) {
-            hash = (hash * 33) ^ i;
-            hash = fingerprintMaskInto(hash, paintOps[i].mask);
-        }
-        return hash | 0;
+    if (settings.smoothing !== undefined)
+      state.smoothing = Scratch.Cast.toBoolean(settings.smoothing);
+    if (
+      ["global", "native", "1x", "2x", "3x", "4x"].includes(
+        settings.renderResolution
+      )
+    )
+      state.renderResolution = settings.renderResolution;
+    if (typeof settings.mapMasksToStageCoordinates === "boolean") {
+      state.mapMasksToStageCoordinates = settings.mapMasksToStageCoordinates;
     }
-
-    function fingerprintMaskInto(hash, mask) {
-        if (mask) {
-            hash = (hash * 33) ^ hashString(mask.targetName);
-            hash = (hash * 33) ^ hashString(mask.costumeName);
-            hash = (hash * 33) ^ ((mask.coverage * 100) | 0);
-            hash = (hash * 33) ^ ((mask.opacity != null ? mask.opacity : 100) * 100 | 0);
-            hash = (hash * 33) ^ ((mask.blur * 100) | 0);
-            hash = (hash * 33) ^ ((mask.x * 100) | 0);
-            hash = (hash * 33) ^ ((mask.y * 100) | 0);
-            hash = (hash * 33) ^ ((mask.zoom != null ? mask.zoom : 100) * 100 | 0);
-            hash = (hash * 33) ^ ((mask.rotation != null ? mask.rotation : 0) * 100 | 0);
-            hash = (hash * 33) ^ (mask.seamless === false ? 0 : 1);
-        } else {
-            hash = (hash * 33) ^ 0x5a5a;
-        }
-        return hash;
+    if (
+      typeof settings.maskTiling === "string" &&
+      Object.prototype.hasOwnProperty.call(maskTilingModes, settings.maskTiling)
+    ) {
+      state.maskTiling = settings.maskTiling;
     }
-
-
-    function hashString(str) {
-        if (!str) return 0;
-        let h = 0;
-        for (let i = 0; i < str.length; i++) {
-            h = ((h << 5) - h + str.charCodeAt(i)) | 0;
+    if (settings.cullOffscreen !== undefined)
+      state.cullOffscreen = Scratch.Cast.toBoolean(settings.cullOffscreen);
+    if (settings.emojiMode === 1 || settings.emojiMode === 2)
+      state.emojiMode = settings.emojiMode;
+    if (settings.growDownwardOnly !== undefined)
+      state.growDownwardOnly = Scratch.Cast.toBoolean(
+        settings.growDownwardOnly
+      );
+    if (settings.resetCharTransformsOnText !== undefined)
+      state.resetCharTransformsOnText = Scratch.Cast.toBoolean(
+        settings.resetCharTransformsOnText
+      );
+    if (Number.isFinite(settings.letterSpacing))
+      state.letterSpacing = settings.letterSpacing;
+    if (Number.isFinite(settings.lineSpacing))
+      state.lineSpacing = Math.max(0, settings.lineSpacing);
+    if (typeof settings.listingPadding === "boolean")
+      state.listingPadding = settings.listingPadding;
+    if (typeof settings.lineHeightUsesDefaultSize === "boolean")
+      state.lineHeightUsesDefaultSize = settings.lineHeightUsesDefaultSize;
+    if (typeof settings.wordWrap === "boolean")
+      state.wordWrap = settings.wordWrap;
+    if (
+      settings.typingSpeeds &&
+      typeof settings.typingSpeeds === "object" &&
+      !Array.isArray(settings.typingSpeeds)
+    ) {
+      for (const group of ["default", "symbols", "punctuation", "numbers"]) {
+        if (Number.isFinite(settings.typingSpeeds[group])) {
+          state.typingSpeeds[group] = Math.max(0, settings.typingSpeeds[group]);
         }
-        return h;
+      }
     }
-
-    const pendingRenderTargets = new Set();
-
-    const charAnimations = new Map();
-    const charAnimationsByTarget = new Map();
-    let animationTickerInstalled = false;
-    let charAnimTokenSeq = 1;
-    let charAnimationsPausedAt = null;
-
-    function addCharAnimation(targetId, key, anim) {
-        if (charAnimationsPausedAt !== null) anim.startTime = charAnimationsPausedAt;
-        charAnimations.set(key, anim);
-        let set = charAnimationsByTarget.get(targetId);
-        if (!set) {
-            set = new Set();
-            charAnimationsByTarget.set(targetId, set);
+    if (
+      settings.customTypingSpeeds &&
+      typeof settings.customTypingSpeeds === "object" &&
+      !Array.isArray(settings.customTypingSpeeds)
+    ) {
+      state.customTypingSpeeds = {};
+      for (const char in settings.customTypingSpeeds) {
+        if (Number.isFinite(settings.customTypingSpeeds[char])) {
+          state.customTypingSpeeds[char] = Math.max(
+            0,
+            settings.customTypingSpeeds[char]
+          );
         }
-        set.add(key);
+      }
     }
+    if (settings.maxWidth === null || Number.isFinite(settings.maxWidth))
+      state.maxWidth = settings.maxWidth;
+    if (settings.maxHeight === null || Number.isFinite(settings.maxHeight))
+      state.maxHeight = settings.maxHeight;
 
-    function deleteCharAnimation(targetId, key) {
-        if (!charAnimations.delete(key)) return false;
-        const set = charAnimationsByTarget.get(targetId);
-        if (set) {
-            set.delete(key);
-            if (!set.size) charAnimationsByTarget.delete(targetId);
+    const copySettings = (source, target, keys) => {
+      if (!source || typeof source !== "object" || Array.isArray(source))
+        return;
+      for (const key of keys) {
+        if (
+          typeof target[key] === "boolean" &&
+          typeof source[key] === "boolean"
+        ) {
+          target[key] = source[key];
+        } else if (
+          typeof target[key] === "number" &&
+          Number.isFinite(source[key])
+        ) {
+          target[key] = source[key];
+        } else if (
+          typeof target[key] === "string" &&
+          typeof source[key] === "string"
+        ) {
+          target[key] = source[key];
         }
-        if (!charAnimations.size) releaseAnimationTicker();
-        return true;
-    }
-
-    function clearCharAnimationsForTarget(targetId) {
-        const set = charAnimationsByTarget.get(targetId);
-        if (!set || !set.size) return;
-        for (const key of set) charAnimations.delete(key);
-        charAnimationsByTarget.delete(targetId);
-        if (!charAnimations.size) releaseAnimationTicker();
-    }
-
-    function clearCharAnimationsForTargetIndex(targetId, idx) {
-        const set = charAnimationsByTarget.get(targetId);
-        if (!set || !set.size) return;
-        const prefix = targetId + '\u0001' + idx + '\u0001';
-        for (const key of Array.from(set)) {
-            if (key.startsWith(prefix)) {
-                charAnimations.delete(key);
-                set.delete(key);
-            }
-        }
-        if (!set.size) charAnimationsByTarget.delete(targetId);
-        if (!charAnimations.size) releaseAnimationTicker();
-    }
-
-    function nowMs() {
-        return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-    }
-
-    const linear = x => x;
-    const sine = (x, dir) => {
-        switch (dir) {
-            case "in": return 1 - Math.cos((x * Math.PI) / 2);
-            case "out": return Math.sin((x * Math.PI) / 2);
-            case "in out": return -(Math.cos(Math.PI * x) - 1) / 2;
-            default: return 0;
-        }
-    };
-    const quad = (x, dir) => {
-        switch (dir) {
-            case "in": return x * x;
-            case "out": return 1 - (1 - x) * (1 - x);
-            case "in out": return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
-            default: return 0;
-        }
-    };
-    const cubic = (x, dir) => {
-        switch (dir) {
-            case "in": return x * x * x;
-            case "out": return 1 - Math.pow(1 - x, 3);
-            case "in out": return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
-            default: return 0;
-        }
-    };
-    const quart = (x, dir) => {
-        switch (dir) {
-            case "in": return x * x * x * x;
-            case "out": return 1 - Math.pow(1 - x, 4);
-            case "in out": return x < 0.5 ? 8 * x * x * x * x : 1 - Math.pow(-2 * x + 2, 4) / 2;
-            default: return 0;
-        }
-    };
-    const quint = (x, dir) => {
-        switch (dir) {
-            case "in": return x * x * x * x * x;
-            case "out": return 1 - Math.pow(1 - x, 5);
-            case "in out": return x < 0.5 ? 16 * x * x * x * x * x : 1 - Math.pow(-2 * x + 2, 5) / 2;
-            default:
-            return 0;
-        }
-    };
-    const expo = (x, dir) => {
-        switch (dir) {
-            case "in": return x === 0 ? 0 : Math.pow(2, 10 * x - 10);
-            case "out": return x === 1 ? 1 : 1 - Math.pow(2, -10 * x);
-            case "in out": return x === 0 ? 0 : x === 1 ? 1 : x < 0.5
-                ? Math.pow(2, 20 * x - 10) / 2 : (2 - Math.pow(2, -20 * x + 10)) / 2;
-            default: return 0;
-        }
-    };
-    const circ = (x, dir) => {
-        switch (dir) {
-            case "in": return 1 - Math.sqrt(1 - Math.pow(x, 2));
-            case "out": return Math.sqrt(1 - Math.pow(x - 1, 2));
-            case "in out": return x < 0.5 ? (1 - Math.sqrt(1 - Math.pow(2 * x, 2))) / 2
-                : (Math.sqrt(1 - Math.pow(-2 * x + 2, 2)) + 1) / 2;
-            default: return 0;
-        }
-    };
-    const back = (x, dir) => {
-        const c1 = 1.70158;
-        const c2 = c1 * 1.525;
-        const c3 = c1 + 1;
-        switch (dir) {
-            case "in": return c3 * x * x * x - c1 * x * x;
-            case "out": return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
-            case "in out": return x < 0.5 ? (Math.pow(2 * x, 2) * ((c2 + 1) * 2 * x - c2)) / 2
-                : (Math.pow(2 * x - 2, 2) * ((c2 + 1) * (x * 2 - 2) + c2) + 2) / 2;
-            default: return 0;
-        }
-    };
-    const elastic = (x, dir) => {
-        const c4 = (2 * Math.PI) / 3;
-        const c5 = (2 * Math.PI) / 4.5;
-        switch (dir) {
-            case "in": return x === 0 ? 0 : x === 1 ? 1 : -Math.pow(2, 10 * x - 10) * Math.sin((x * 10 - 10.75) * c4);
-            case "out": return x === 0 ? 0 : x === 1 ? 1 : Math.pow(2, -10 * x) * Math.sin((x * 10 - 0.75) * c4) + 1;
-            case "in out": return x === 0 ? 0 : x === 1 ? 1 : x < 0.5
-                ? -(Math.pow(2, 20 * x - 10) * Math.sin((20 * x - 11.125) * c5)) / 2
-                : (Math.pow(2, -20 * x + 10) * Math.sin((20 * x - 11.125) * c5)) / 2 + 1;
-            default: return 0;
-        }
-    };
-    const bounce = (x, dir) => {
-        switch (dir) {
-            case "in": return 1 - bounce(1 - x, "out");
-            case "out": {
-                const n1 = 7.5625, d1 = 2.75;
-                if (x < 1 / d1) return n1 * x * x;
-                else if (x < 2 / d1) return n1 * (x -= 1.5 / d1) * x + 0.75;
-                else if (x < 2.5 / d1) return n1 * (x -= 2.25 / d1) * x + 0.9375;
-                return n1 * (x -= 2.625 / d1) * x + 0.984375;
-            }
-            case "in out": return x < 0.5 ? (1 - bounce(1 - 2 * x, "out")) / 2 : (1 + bounce(2 * x - 1, "out")) / 2;
-            default: return 0;
-        }
-    };
-    const EasingMethods = {
-        linear, sine, quad, cubic, quart,
-        quint, expo, circ, back, elastic, bounce
+      }
     };
 
-    function applyEasing(name, dir, x) {
-        const fn = EasingMethods[name] || linear;
-        if (fn === linear) return linear(x);
-        let normalizedDir = dir;
-        if (dir !== 'in' && dir !== 'out' && dir !== 'in out') {
-            const d = Scratch.Cast.toString(dir || 'out').toLowerCase().trim();
-            normalizedDir = (d === 'in' || d === 'out' || d === 'in out') ? d : 'out';
-        }
-        const res = fn(x, normalizedDir);
-        return Number.isFinite(res) ? res : x;
-    }
+    copySettings(settings.textShadow, state.textShadow, [
+      "enabled",
+      "color",
+      "opacity",
+      "blur",
+      "offsetX",
+      "offsetY",
+    ]);
+    copySettings(settings.textBackground, state.textBackground, [
+      "enabled",
+      "color",
+      "opacity",
+      "radius",
+      "padding",
+    ]);
+    copySettings(settings.textBackgroundBorder, state.textBackgroundBorder, [
+      "color",
+      "size",
+      "roundness",
+    ]);
+    copySettings(settings.textBorder, state.textBorder, [
+      "enabled",
+      "color",
+      "opacity",
+      "size",
+    ]);
+    state.shapeKey = null;
+    state.layoutKey = null;
+    state.layout = null;
+    state.paintDirty = true;
+    state.paintFingerprint = null;
+    return true;
+  }
 
-    let animationFrameId = null;
-
-    function ensureAnimationTicker() {
-        if (animationFrameId !== null || !charAnimations.size || charAnimationsPausedAt !== null) return;
-        animationFrameId = requestAnimationFrame(stepCharAnimations);
-    }
-
-    function releaseAnimationTicker() {
-        if (animationFrameId !== null) {
-            cancelAnimationFrame(animationFrameId);
-            animationFrameId = null;
-        }
-    }
-
-    let lastDrawAt = 0;
-    const drawActiveWindowMs = 250;
-
-    function drawsAreActive() {
-        return preDrawFlushActive && performance.now() - lastDrawAt < drawActiveWindowMs;
-    }
-
-    function stepCharAnimations() {
-        animationFrameId = null;
-        if (!charAnimations.size || charAnimationsPausedAt !== null) return;
-        if (!drawsAreActive()) computeCharAnimationsFrame(true);
-        if (charAnimations.size && animationFrameId === null) {
-            animationFrameId = requestAnimationFrame(stepCharAnimations);
-        }
-    }
-
-    function computeCharAnimationsFrame(flushNow) {
-        if (!charAnimations.size || charAnimationsPausedAt !== null) return;
-        const t = nowMs();
-        const dirtyStates = new Map();
-        const finishedTargets = [];
-        for (const [key, anim] of charAnimations) {
-            const target = anim.target;
-            let state = dirtyStates.get(target);
-            if (!state) {
-                state = getState(target);
-                dirtyStates.set(target, state);
-            }
-            const o = getCharOverride(state, anim.index);
-            const elapsed = t - anim.startTime;
-            const rawProgress = anim.duration > 0 ? Math.min(1, elapsed / anim.duration) : 1;
-            const progress = applyEasing(anim.easing, anim.direction, rawProgress);
-            o[anim.property] = anim.from + (anim.to - anim.from) * progress;
-            state.animationDirtyIndices.add(anim.index);
-            if (rawProgress >= 1) {
-                o[anim.property] = anim.to;
-                deleteCharAnimation(target.id, key);
-                finishedTargets.push(target);
-            }
-        }
-        for (const [target, state] of dirtyStates) {
-            if (state.animationDirtyIndices.size && state.animationDirtyVersion !== state.charTransformsVersion) {
-                state.animationDirtyIndices.clear();
-            }
-            if (!state.animationDirtyIndices.size) state.animationDirtyBaseVersion = state.charTransformsVersion;
-            state.charTransformsVersion++;
-            state.animationDirtyVersion = state.charTransformsVersion;
-            state.paintDirty = true;
-            if (state.visible) scheduleRender(target);
-        }
-        if (flushNow) flushPendingRenders();
-        for (const target of finishedTargets) {
-            startCharAnimationFinishedHat(target);
-        }
-        if (!charAnimations.size) releaseAnimationTicker();
-    }
-
-    let renderFlushLoopRunning = false;
-
-    function renderFlushLoop() {
-        if (!drawsAreActive()) flushPendingRenders();
-        if (pendingRenderTargets.size) {
-            requestAnimationFrame(renderFlushLoop);
-        } else {
-            renderFlushLoopRunning = false;
-        }
-    }
-
-    function ensureRenderFlushTicker() {
-        if (renderFlushLoopRunning) return;
-        renderFlushLoopRunning = true;
-        requestAnimationFrame(renderFlushLoop);
-    }
-
-    function requestRenderFlush() {
-        ensureRenderFlushTicker();
-    }
-
-    let preDrawFlushActive = false;
-
-    function ensurePreDrawHook() {
-        const renderer = runtime.renderer;
-        if (!renderer || typeof renderer.draw !== 'function') return false;
-        if (!renderer.draw.irisTextWrapped) {
-            const originalDraw = renderer.draw;
-            const wrappedDraw = function () {
-                const hook = renderer.irisTextPreDraw;
-                if (hook) {
-                    try {
-                        hook();
-                    } catch (e) {
-                        console.error('[Iris Text]', e);
-                    }
-                }
-                return originalDraw.apply(this, arguments);
-            };
-            wrappedDraw.irisTextWrapped = true;
-            renderer.draw = wrappedDraw;
-        }
-        renderer.irisTextPreDraw = preDrawUpdate;
-        preDrawFlushActive = true;
-        return true;
-    }
-
-    function scheduleRender(target) {
-        if (!preDrawFlushActive) ensurePreDrawHook();
-        pendingRenderTargets.add(target);
-        requestRenderFlush();
-    }
-
-    const cullEmpty = { empty: true };
-    const cullMarginMin = 48;
-    const cullMarginFactor = 0.35;
-    const cullShapeEffects = ['horizontal_shear', 'vertical_shear', 'repeat_x', 'repeat_y'];
-    let cullEmptyCanvas = null;
-
-    function getStageBounds() {
-        const renderer = runtime.renderer;
-        const left = renderer ? renderer._xLeft : NaN;
-        const right = renderer ? renderer._xRight : NaN;
-        const bottom = renderer ? renderer._yBottom : NaN;
-        const top = renderer ? renderer._yTop : NaN;
-        if (Number.isFinite(left) && Number.isFinite(right) && Number.isFinite(bottom) && Number.isFinite(top) && right > left && top > bottom) {
-            return { left, right, bottom, top };
-        }
-        const width = runtime.stageWidth;
-        const height = runtime.stageHeight;
-        return { left: -width / 2, right: width / 2, bottom: -height / 2, top: height / 2 };
-    }
-
-    function getDrawableTransform(target) {
-        const renderer = runtime.renderer;
-        if (!renderer || !renderer._allDrawables || target.drawableID === undefined || target.drawableID === null) return null;
-        const drawable = renderer._allDrawables[target.drawableID];
-        if (!drawable || !drawable._position || !drawable._scale || !Number.isFinite(drawable._direction)) return null;
-        return {
-            x: drawable._position[0],
-            y: drawable._position[1],
-            direction: drawable._direction,
-            scaleX: drawable._scale[0],
-            scaleY: drawable._scale[1],
-            visible: drawable._visible !== false
-        };
-    }
-
-    function hasShapeChangingEffects(target) {
-        const effects = target.effects;
-        if (!effects) return false;
-        for (let i = 0; i < cullShapeEffects.length; i++) {
-            if (effects[cullShapeEffects[i]]) return true;
-        }
-        return false;
-    }
-
-    function computeNeededDocRegion(target, anchorX, anchorY) {
-        const transform = getDrawableTransform(target);
-        if (!transform || hasShapeChangingEffects(target)) return null;
-        const scaleX = transform.scaleX / 100;
-        const scaleY = transform.scaleY / 100;
-        if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) || !Number.isFinite(transform.x) || !Number.isFinite(transform.y)) return null;
-        if (Math.abs(scaleX) < 1e-9 || Math.abs(scaleY) < 1e-9) return cullEmpty;
-        const stage = getStageBounds();
-        const angle = -((90 - transform.direction) * Math.PI / 180);
-        const cos = Math.cos(angle);
-        const sin = Math.sin(angle);
-        let minX = Infinity;
-        let minY = Infinity;
-        let maxX = -Infinity;
-        let maxY = -Infinity;
-        for (let corner = 0; corner < 4; corner++) {
-            const dx = (corner & 1 ? stage.right : stage.left) - transform.x;
-            const dy = (corner & 2 ? stage.top : stage.bottom) - transform.y;
-            const px = anchorX + (dx * cos - dy * sin) / scaleX;
-            const py = anchorY - (dx * sin + dy * cos) / scaleY;
-            if (px < minX) minX = px;
-            if (px > maxX) maxX = px;
-            if (py < minY) minY = py;
-            if (py > maxY) maxY = py;
-        }
-        if (!Number.isFinite(minX) || !Number.isFinite(maxX) || !Number.isFinite(minY) || !Number.isFinite(maxY)) return null;
-        return { x0: minX, y0: minY, x1: maxX, y1: maxY, visible: transform.visible };
-    }
-
-    function shadowReach(settings) {
-        if (!settings) return 0;
-        const blur = Math.max(0, Scratch.Cast.toNumber(settings.blur));
-        const offsetX = Scratch.Cast.toNumber(settings.offsetX);
-        const offsetY = Scratch.Cast.toNumber(settings.offsetY);
-        return blur * 3 + Math.hypot(offsetX, offsetY) + 2;
-    }
-
-    function borderReach(settings) {
-        if (!settings) return 0;
-        return Math.max(0, Scratch.Cast.toNumber(settings.size)) + 2;
-    }
-
-    function computeCull(target, state, docW, docH, anchorX, anchorY) {
-        const needed = computeNeededDocRegion(target, anchorX, anchorY);
-        if (needed === null) return { unknown: true, anchorX, anchorY, docW, docH };
-        const region = {
-            empty: false,
-            x0: 0,
-            y0: 0,
-            x1: docW,
-            y1: docH,
-            docW,
-            docH,
-            anchorX,
-            anchorY,
-            globalShadowReach: state.textShadow.enabled ? shadowReach(state.textShadow) : 0,
-            globalBorderReach: state.textBorder.enabled ? borderReach(state.textBorder) : 0
-        };
-        if (needed === cullEmpty || needed.x1 < 0 || needed.x0 > docW || needed.y1 < 0 || needed.y0 > docH) {
-            region.empty = true;
-            region.x1 = 0;
-            region.y1 = 0;
-            return region;
-        }
-        const margin = Math.max(cullMarginMin, cullMarginFactor * Math.max(needed.x1 - needed.x0, needed.y1 - needed.y0));
-        region.x0 = Math.max(0, Math.floor(needed.x0 - margin));
-        region.y0 = Math.max(0, Math.floor(needed.y0 - margin));
-        region.x1 = Math.min(docW, Math.ceil(needed.x1 + margin));
-        region.y1 = Math.min(docH, Math.ceil(needed.y1 + margin));
-        if (region.x0 <= 0 && region.y0 <= 0 && region.x1 >= docW && region.y1 >= docH) return null;
-        return region;
-    }
-
-    function opMayBeVisible(op, cull) {
-        const size = op.font['font-size'];
-        const scale = op.scale != null ? Math.abs(op.scale) : 1;
-        let reach = Math.max(size * 1.3, Math.abs(op.width || 0)) * Math.max(1, scale);
-        reach += op.shadow ? shadowReach(op.shadow) : cull.globalShadowReach;
-        reach += op.border && Scratch.Cast.toNumber(op.border.size) > 0 ? borderReach(op.border) : cull.globalBorderReach;
-        if (op.blur > 0) reach += (op.blur / 100) * size * 2.5;
-        return op.x + reach >= cull.x0 && op.x - reach <= cull.x1 && op.y + reach >= cull.y0 && op.y - reach <= cull.y1;
-    }
-
-    function cullNeedsRerender(target, state) {
-        const rendered = state.cullRegion;
-        if (!rendered) return false;
-        const needed = computeNeededDocRegion(target, rendered.anchorX, rendered.anchorY);
-        if (rendered.unknown) return needed !== null;
-        if (needed === null) return true;
-        if (needed === cullEmpty || !needed.visible) return false;
-        const x0 = Math.max(0, needed.x0);
-        const y0 = Math.max(0, needed.y0);
-        const x1 = Math.min(rendered.docW, needed.x1);
-        const y1 = Math.min(rendered.docH, needed.y1);
-        if (x1 < x0 || y1 < y0) return false;
-        if (rendered.empty) return true;
-        return x0 < rendered.x0 - 0.5 || y0 < rendered.y0 - 0.5 || x1 > rendered.x1 + 0.5 || y1 > rendered.y1 + 0.5;
-    }
-
-    function refreshCulledTargets() {
-        const targets = runtime.targets;
-        if (!targets) return;
-        for (let i = 0; i < targets.length; i++) {
-            const target = targets[i];
-            if (typeof target.getCustomState !== 'function') continue;
-            const state = target.getCustomState(stateKey);
-            if (!state || !state.cullOffscreen || !state.visible || state.skinId === null || !state.cullRegion) continue;
-            if (state.renderInFlight || glyphWorker.waiters.has(target) || pendingRenderTargets.has(target)) continue;
-            if (!cullNeedsRerender(target, state)) continue;
-            state.paintFingerprint = null;
-            state.paintDirty = true;
-            renderTarget(target);
-        }
-    }
-
-    function maskStageTransformChanged(target, state) {
-        const previous = state.maskStageTransform;
-        if (!previous) return false;
-        const current = getDrawableTransform(target);
-        if (!current) return false;
-        return previous.x !== current.x ||
-            previous.y !== current.y ||
-            previous.direction !== current.direction ||
-            previous.scaleX !== current.scaleX ||
-            previous.scaleY !== current.scaleY;
-    }
-
-    function refreshStageMappedMaskTargets() {
-        const targets = runtime.targets;
-        if (!targets) return;
-        for (let i = 0; i < targets.length; i++) {
-            const target = targets[i];
-            if (typeof target.getCustomState !== 'function') continue;
-            const state = target.getCustomState(stateKey);
-            if (!state || !state.visible || state.skinId === null || !state.maskStageTransform) continue;
-            if (state.renderInFlight || glyphWorker.waiters.has(target) || pendingRenderTargets.has(target)) continue;
-            if (!maskStageTransformChanged(target, state)) continue;
-            state.paintFingerprint = null;
-            state.paintDirty = true;
-            renderTarget(target);
-        }
-    }
-
-    function preDrawUpdate() {
-        lastDrawAt = performance.now();
-        refreshNativeResolutionTargets();
-        if (charAnimations.size) computeCharAnimationsFrame(false);
-        flushPendingRenders();
-        refreshCulledTargets();
-        refreshStageMappedMaskTargets();
-    }
-
-    function getEmptyCullCanvas() {
-        if (!cullEmptyCanvas) {
-            cullEmptyCanvas = document.createElement('canvas');
-            cullEmptyCanvas.width = 1;
-            cullEmptyCanvas.height = 1;
-        }
-        return cullEmptyCanvas;
-    }
-
-    function flushPendingRenders() {
-        if (!pendingRenderTargets.size) return;
-        const renderTargets = Array.from(pendingRenderTargets);
-        pendingRenderTargets.clear();
-        for (const target of renderTargets) {
-            const state = getState(target);
-            if (state.visible) renderTarget(target);
-        }
-    }
-
-    function flushRenderIfDirty(target) {
-        if (!pendingRenderTargets.has(target)) return Promise.resolve();
-        pendingRenderTargets.delete(target);
-        const state = getState(target);
-        const promise = state.visible ? renderTarget(target) : Promise.resolve();
-        if (pendingRenderTargets.size) requestRenderFlush();
-        return promise || Promise.resolve();
-    }
-
-    function scheduleTextRender(target) {
-        const state = getState(target);
-        if (!state.visible) {
-            pendingRenderTargets.delete(target);
-            return;
-        }
-        if (preDrawFlushActive || ensurePreDrawHook()) {
-            scheduleRender(target);
-            return;
-        }
-        pendingRenderTargets.delete(target);
-        renderTarget(target);
-    }
-
-    function schedulePaint(target, state) {
-        state.paintDirty = true;
-        state.paintFingerprint = null;
-        if (state.visible) scheduleRender(target);
-    }
-
-    function getLayoutKey(state) {
-        return getShapeKey(state);
-    }
-
-    function getPaintOpsGeometryKey(state, layoutKey) {
-        return layoutKey + '\u0004' + state.align;
-    }
-
-    function getPaintOpsKey(state, layoutKey) {
-        return getPaintOpsGeometryKey(state, layoutKey) + '\u0004' + state.charMasksVersion + '\u0004' + state.charTransformsVersion;
-    }
-
-    const emptyOverride = {
+  function getCharOverride(state, index) {
+    if (!state.charOverrides[index]) {
+      state.charOverrides[index] = {
         x: 0,
         y: 0,
         rotation: 0,
         opacity: 1,
         scale: 1,
-        color: null
+        color: null,
+      };
+      state.charOverridesVersion++;
+      state.charTransformsVersion++;
+    }
+    return state.charOverrides[index];
+  }
+
+  function resetCharacterTransformsState(state) {
+    const hasEffects =
+      !!state.charEffects && Object.keys(state.charEffects).length > 0;
+    const hasDimensionOverrides = Object.keys(
+      state.charStyleOverrides || {}
+    ).some((index) => {
+      const override = state.charStyleOverrides[index];
+      return (
+        override &&
+        (override.dimensionOffsetX !== undefined ||
+          override.dimensionOffsetY !== undefined)
+      );
+    });
+    if (
+      !Object.keys(state.charOverrides).length &&
+      !hasEffects &&
+      !hasDimensionOverrides
+    )
+      return;
+    state.charOverrides = {};
+    state.charEffects = {};
+    for (const index in state.charStyleOverrides) {
+      const override = state.charStyleOverrides[index];
+      if (!override) continue;
+      delete override.dimensionOffsetX;
+      delete override.dimensionOffsetY;
+      if (!Object.keys(override).length) delete state.charStyleOverrides[index];
+    }
+    state.charOverridesVersion++;
+    state.charTransformsVersion++;
+    state.charStyleOverridesVersion++;
+    state.shapeKey = null;
+    state.layout = null;
+    state.paintDirty = true;
+    state.paintFingerprint = null;
+  }
+
+  function setCharMaskForIndex(state, index, mask) {
+    state.charMasks[index] = mask;
+    state.charMasksVersion++;
+    state.charMaskGeometryVersion++;
+  }
+
+  function clearCharMaskForIndex(state, index) {
+    if (!state.charMasks[index]) return false;
+    delete state.charMasks[index];
+    state.charMasksVersion++;
+    state.charMaskGeometryVersion++;
+    return true;
+  }
+
+  function emptyAABB() {
+    return { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
+  }
+
+  function aabbIsFinite(box) {
+    return (
+      Number.isFinite(box.minX) &&
+      Number.isFinite(box.maxX) &&
+      Number.isFinite(box.minY) &&
+      Number.isFinite(box.maxY)
+    );
+  }
+
+  function expandAABBToPoint(box, x, y) {
+    box.minX = Math.min(box.minX, x);
+    box.maxX = Math.max(box.maxX, x);
+    box.minY = Math.min(box.minY, y);
+    box.maxY = Math.max(box.maxY, y);
+    return box;
+  }
+
+  function pointsToAABB(points) {
+    const box = emptyAABB();
+    for (const [x, y] of points) expandAABBToPoint(box, x, y);
+    return box;
+  }
+
+  function charLocalAABB(state, startIdx, endIdx) {
+    const box = emptyAABB();
+    let found = false;
+    for (let idx = startIdx; idx <= endIdx; idx++) {
+      const charBox = state.charBoxes[idx];
+      if (!charBox) continue;
+      found = true;
+      const halfW = charBox.width / 2;
+      const halfH = charBox.height / 2;
+      expandAABBToPoint(box, charBox.x - halfW, charBox.y - halfH);
+      expandAABBToPoint(box, charBox.x + halfW, charBox.y + halfH);
+    }
+    if (!found) return null;
+    return box;
+  }
+
+  function localAABBToStageAABB(local, target) {
+    const scale = (Number.isFinite(target.size) ? target.size : 100) / 100;
+    const corners = [
+      [local.minX * scale, local.minY * scale],
+      [local.maxX * scale, local.minY * scale],
+      [local.maxX * scale, local.maxY * scale],
+      [local.minX * scale, local.maxY * scale],
+    ];
+    const rotationStyle = target.rotationStyle;
+    if (rotationStyle === "all around" || rotationStyle === undefined) {
+      const angle = ((90 - target.direction) * Math.PI) / 180;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      for (let i = 0; i < corners.length; i++) {
+        const [x, y] = corners[i];
+        corners[i] = [x * cos - y * sin, x * sin + y * cos];
+      }
+    } else if (rotationStyle === "left-right" && target.direction < 0) {
+      for (let i = 0; i < corners.length; i++) {
+        corners[i][0] = -corners[i][0];
+      }
+    }
+    const box = pointsToAABB(corners);
+    return {
+      left: target.x + box.minX,
+      right: target.x + box.maxX,
+      bottom: target.y + box.minY,
+      top: target.y + box.maxY,
+    };
+  }
+
+  function indexRange(startArg, endArg) {
+    let start = Math.round(startArg) - 1;
+    let end = Math.round(endArg) - 1;
+    if (end < start) {
+      const tmp = start;
+      start = end;
+      end = tmp;
+    }
+    return {
+      start,
+      end,
+    };
+  }
+
+  const renderResolutionModes = ["native", "1x", "2x", "3x", "4x"];
+  let globalTextResolution = "3x";
+  let destScale = 1;
+  let lastNativeResolution = null;
+
+  function nativeResolutionScale() {
+    const canvas = renderer.canvas;
+    if (!canvas) return 1;
+    const stageWidth = runtime.stageWidth;
+    let displayWidth = canvas.clientWidth;
+    if (
+      !(displayWidth > 0) &&
+      typeof canvas.getBoundingClientRect === "function"
+    ) {
+      displayWidth = canvas.getBoundingClientRect().width;
+    }
+    const devicePixelRatio =
+      typeof window !== "undefined" && window.devicePixelRatio > 0
+        ? window.devicePixelRatio
+        : 1;
+    const backingScale = canvas.width / stageWidth;
+    const displayScale =
+      displayWidth > 0 ? (displayWidth * devicePixelRatio) / stageWidth : 0;
+    const ratio = Math.max(backingScale, displayScale);
+    return Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
+  }
+
+  function resolutionScaleForMode(mode) {
+    if (mode === "native") return nativeResolutionScale();
+    const scale = Number.parseFloat(mode);
+    return Number.isFinite(scale) && scale > 0
+      ? scale
+      : nativeResolutionScale();
+  }
+
+  function resolutionScaleForState(state) {
+    const mode =
+      state && state.renderResolution && state.renderResolution !== "global"
+        ? state.renderResolution
+        : globalTextResolution;
+    return resolutionScaleForMode(mode);
+  }
+
+  function refreshNativeResolutionTargets() {
+    const current = nativeResolutionScale();
+    if (lastNativeResolution === current) return;
+    lastNativeResolution = current;
+    const globalUsesNative = globalTextResolution === "native";
+    for (const target of runtime.targets || []) {
+      const state = target.getCustomState(stateKey);
+      if (!state || !state.visible) continue;
+      if (
+        state.renderResolution === "native" ||
+        ((!state.renderResolution || state.renderResolution === "global") &&
+          globalUsesNative)
+      ) {
+        schedulePaint(target, state);
+      }
+    }
+  }
+  const glyphCache = new Map();
+  let framePinnedGlyphKeys = null;
+  let framePinnedGlyphKeysRefCount = 0;
+  const glyphMeasureCanvas = document.createElement("canvas");
+  const glyphMeasureCtx = glyphMeasureCanvas.getContext("2d", {
+    willReadFrequently: false,
+  });
+  try {
+    glyphMeasureCtx.textRendering = "optimizeLegibility";
+  } catch (e) {}
+
+  const glyphCacheLimit = 2000;
+  const glyphCacheByteLimit = 192 * 1024 * 1024;
+  let glyphCacheBytes = 0;
+  const tintCacheLimit = 512;
+
+  const glyphShapeCanvasPool = [];
+  const tintedCanvasPool = [];
+  const stencilCanvasPool = [];
+  const genericPoolLimit = 256;
+
+  function acquirePooledCanvas(pool, w, h) {
+    const canvas = pool.pop() || document.createElement("canvas");
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    return canvas;
+  }
+
+  function releasePooledCanvas(pool, canvas) {
+    if (!canvas) return;
+    if (typeof ImageBitmap !== "undefined" && canvas instanceof ImageBitmap) {
+      canvas.close();
+      return;
+    }
+    if (pool.length < genericPoolLimit) pool.push(canvas);
+  }
+
+  function glyphCacheKey(
+    char,
+    fontFamily,
+    size,
+    weight,
+    style,
+    scale = destScale
+  ) {
+    return (
+      char +
+      "\u0001" +
+      fontFamily +
+      "\u0001" +
+      size +
+      "\u0001" +
+      weight +
+      "\u0001" +
+      style +
+      "\u0001" +
+      scale
+    );
+  }
+
+  function computeGlyphBox(m, px, isColorGlyph) {
+    const fontAscent =
+      typeof m.fontBoundingBoxAscent === "number"
+        ? m.fontBoundingBoxAscent
+        : null;
+    const fontDescent =
+      typeof m.fontBoundingBoxDescent === "number"
+        ? m.fontBoundingBoxDescent
+        : null;
+    const ascent = Math.ceil(
+      fontAscent ?? m.actualBoundingBoxAscent ?? px * 0.9
+    );
+    const descent = Math.ceil(
+      fontDescent ?? m.actualBoundingBoxDescent ?? px * 0.3
+    );
+    const leftBearing = isColorGlyph
+      ? 0
+      : Math.ceil(Math.max(0, m.actualBoundingBoxLeft || 0));
+    const rightBearing = isColorGlyph
+      ? Math.ceil(Math.max(m.width || 0, 1))
+      : Math.ceil(Math.max(m.actualBoundingBoxRight || 0, m.width || 0));
+    const inkAscent = isColorGlyph
+      ? 0
+      : Math.max(0, m.actualBoundingBoxAscent || 0);
+    const inkDescent = isColorGlyph
+      ? 0
+      : Math.max(0, m.actualBoundingBoxDescent || 0);
+    const overshoot = Math.max(0, inkAscent - ascent, inkDescent - descent);
+    const pad = Math.max(
+      2,
+      Math.round(px * (isColorGlyph ? 0.35 : 0.15) + overshoot)
+    );
+    return {
+      ascent,
+      descent,
+      leftBearing,
+      rightBearing,
+      pad,
+      canvasW: Math.max(1, leftBearing + rightBearing + pad * 2),
+      canvasH: Math.max(1, ascent + descent + pad * 2),
+      baselineX: pad + leftBearing,
+      baselineY: pad + ascent,
+      advance: m.width,
+    };
+  }
+
+  function buildGlyphShape(canvas, box, isColorGlyph, scale = destScale) {
+    return {
+      canvas,
+      tinted: new Map(),
+      shadows: new Map(),
+      blurred: new Map(),
+      advance: box.advance / scale,
+      baselineOriginXEm: box.baselineX / scale,
+      baselineOriginYEm: box.baselineY / scale,
+      fontAscentEm: box.ascent / scale,
+      fontDescentEm: box.descent / scale,
+      isColorGlyph,
+      bytes: canvas.width * canvas.height * 4,
+    };
+  }
+
+  function rasterizeGlyph(char, fontFamily, size, weight, style) {
+    const startTime = perfStart();
+    const px = Math.max(1, Math.round(size * destScale));
+    const fontStr = `${style} ${weight} ${px}px ${fontFamily}`;
+    const isColorGlyph = isEmojiChar(char);
+
+    glyphMeasureCtx.font = fontStr;
+    applyCanvasLanguage(glyphMeasureCtx, fontFamily);
+    glyphMeasureCtx.textBaseline = "alphabetic";
+    const box = computeGlyphBox(
+      glyphMeasureCtx.measureText(char),
+      px,
+      isColorGlyph
+    );
+
+    const canvas = acquirePooledCanvas(
+      glyphShapeCanvasPool,
+      box.canvasW,
+      box.canvasH
+    );
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.font = fontStr;
+    applyCanvasLanguage(ctx, fontFamily);
+    ctx.textBaseline = "alphabetic";
+    ctx.fillStyle = "#ffffff";
+    try {
+      ctx.textRendering = "optimizeLegibility";
+    } catch (e) {}
+    ctx.fillText(char, box.baselineX, box.baselineY);
+
+    const shape = buildGlyphShape(canvas, box, isColorGlyph);
+    perfEnd("glyph.rasterize.main", startTime);
+    return shape;
+  }
+
+  function evictGLTextureForShape(shape) {
+    if (glCompositorInstance) glCompositorInstance.evictGlyphTexture(shape);
+  }
+
+  function releaseGlyphOwnedCanvases(shape) {
+    releasePooledCanvas(glyphShapeCanvasPool, shape.canvas);
+    if (shape.tinted) {
+      for (const tintedCanvas of shape.tinted.values()) {
+        releasePooledCanvas(tintedCanvasPool, tintedCanvas);
+      }
+    }
+    if (shape.blurred) {
+      for (const blurredEntry of shape.blurred.values()) {
+        releasePooledCanvas(tintedCanvasPool, blurredEntry.canvas);
+        evictGLTextureForShape(blurredEntry);
+      }
+    }
+    const stencil = maskGlyphStencilCache.get(shape);
+    if (stencil) {
+      maskGlyphStencilCache.delete(shape);
+      releasePooledCanvas(stencilCanvasPool, stencil);
+    }
+    evictGLTextureForShape(shape);
+  }
+
+  function pinGlyphKeysForFrame(keys) {
+    if (!framePinnedGlyphKeys) framePinnedGlyphKeys = new Map();
+    for (const key of keys) {
+      framePinnedGlyphKeys.set(key, (framePinnedGlyphKeys.get(key) || 0) + 1);
+    }
+    framePinnedGlyphKeysRefCount++;
+    return keys;
+  }
+
+  function unpinGlyphKeysForFrame(keys) {
+    if (framePinnedGlyphKeys) {
+      for (const key of keys) {
+        const count = framePinnedGlyphKeys.get(key) || 0;
+        if (count <= 1) {
+          framePinnedGlyphKeys.delete(key);
+        } else {
+          framePinnedGlyphKeys.set(key, count - 1);
+        }
+      }
+    }
+    framePinnedGlyphKeysRefCount--;
+    if (framePinnedGlyphKeysRefCount <= 0) {
+      framePinnedGlyphKeysRefCount = 0;
+      framePinnedGlyphKeys = null;
+    }
+  }
+
+  function removeGlyphShape(key) {
+    const shape = glyphCache.get(key);
+    glyphCache.delete(key);
+    if (shape) {
+      glyphCacheBytes -= shape.bytes || 0;
+      releaseGlyphOwnedCanvases(shape);
+    }
+  }
+
+  function makeRoomInGlyphCache() {
+    while (
+      glyphCache.size >= glyphCacheLimit ||
+      glyphCacheBytes > glyphCacheByteLimit
+    ) {
+      let evictedKey;
+      for (const candidateKey of glyphCache.keys()) {
+        if (!framePinnedGlyphKeys || !framePinnedGlyphKeys.has(candidateKey)) {
+          evictedKey = candidateKey;
+          break;
+        }
+      }
+      if (evictedKey === undefined) return;
+      removeGlyphShape(evictedKey);
+    }
+  }
+
+  function getGlyphShape(char, fontFamily, size, weight, style) {
+    const key = glyphCacheKey(char, fontFamily, size, weight, style);
+    let entry = glyphCache.get(key);
+    if (!entry) {
+      makeRoomInGlyphCache();
+      entry = rasterizeGlyph(char, fontFamily, size, weight, style);
+      glyphCache.set(key, entry);
+      glyphCacheBytes += entry.bytes;
+    }
+    return entry;
+  }
+
+  function glyphWorkerMain() {
+    const measureCtx = new OffscreenCanvas(1, 1).getContext("2d");
+    const rasterCanvas = new OffscreenCanvas(1, 1);
+    const rasterCtx = rasterCanvas.getContext("2d");
+    const genericFamilies = ["serif", "sans-serif", "monospace"];
+    const probeText = "AaBbGgQqWwZz01@#";
+    try {
+      measureCtx.textRendering = "optimizeLegibility";
+    } catch (e) {}
+
+    function primaryFamily(css) {
+      const match = /^"[^"]*"/.exec(css);
+      return match ? match[0] : css;
+    }
+
+    function probeWidth(family) {
+      measureCtx.font = "16px " + family;
+      return measureCtx.measureText(probeText).width;
+    }
+
+    function fontIsRendering(id) {
+      const quoted = '"' + id + '"';
+      for (const generic of genericFamilies) {
+        if (
+          Math.abs(probeWidth(quoted + ", " + generic) - probeWidth(generic)) >
+          0.5
+        )
+          return true;
+      }
+      return false;
+    }
+
+    async function registerFont(message) {
+      let added = 0;
+      for (const face of message.faces) {
+        // decode base64-encoded font data to fix Edge crashes
+        // small performance cost, sadly, but it's better than nothing
+        // also thank you doodles :D
+        const base64 = face.src.match(/;base64,([^"')]+)/)?.[1];
+        const source = base64 ? Uint8Array.fromBase64(base64).buffer : face.src;
+
+        try {
+          const fontFace = new FontFace(message.id, source, {
+            weight: face.weight,
+            style: face.style,
+            stretch: face.stretch,
+            unicodeRange: face.unicodeRange,
+          });
+          fontFace.loaded.catch(() => {});
+          self.fonts.add(fontFace);
+          added++;
+        } catch (e) {}
+      }
+      let ok = false;
+      if (message.faces.length === 0) {
+        ok = fontIsRendering(message.id);
+      } else if (added > 0) {
+        const spec = '16px "' + message.id + '"';
+        try {
+          await self.fonts.load(spec, "M");
+        } catch (e) {}
+        ok = self.fonts.check(spec, "M") && fontIsRendering(message.id);
+      }
+      self.postMessage({
+        t: "fontStatus",
+        id: message.id,
+        ok,
+      });
+    }
+
+    async function rasterBatch(message) {
+      const startedAt = performance.now();
+      const results = [];
+      const transfer = [];
+      try {
+        const loads = new Map();
+        for (const item of message.items) {
+          const spec =
+            item.style + " " + item.weight + " 16px " + primaryFamily(item.css);
+          loads.set(spec, (loads.get(spec) || "") + item.char);
+        }
+        const failedSpecs = new Set();
+        await Promise.all(
+          Array.from(loads, async ([spec, chars]) => {
+            try {
+              await self.fonts.load(spec, chars);
+            } catch (e) {
+              failedSpecs.add(spec);
+            }
+          })
+        );
+        for (const item of message.items) {
+          const spec =
+            item.style + " " + item.weight + " 16px " + primaryFamily(item.css);
+          if (failedSpecs.has(spec)) {
+            results.push({
+              key: item.key,
+              failed: true,
+            });
+            continue;
+          }
+          const fontStr =
+            item.style + " " + item.weight + " " + item.px + "px " + item.css;
+          measureCtx.font = fontStr;
+          measureCtx.textBaseline = "alphabetic";
+          const box = computeGlyphBox(
+            measureCtx.measureText(item.char),
+            item.px,
+            false
+          );
+          rasterCanvas.width = box.canvasW;
+          rasterCanvas.height = box.canvasH;
+          rasterCtx.font = fontStr;
+          rasterCtx.textBaseline = "alphabetic";
+          rasterCtx.fillStyle = "#ffffff";
+          try {
+            rasterCtx.textRendering = "optimizeLegibility";
+          } catch (e) {}
+          rasterCtx.fillText(item.char, box.baselineX, box.baselineY);
+          const bitmap = rasterCanvas.transferToImageBitmap();
+          results.push({
+            key: item.key,
+            bitmap,
+            box,
+            scale: item.scale,
+          });
+          transfer.push(bitmap);
+        }
+      } catch (e) {
+        results.length = 0;
+        transfer.length = 0;
+        for (const item of message.items) {
+          results.push({
+            key: item.key,
+            failed: true,
+          });
+        }
+      }
+      self.postMessage(
+        {
+          t: "rastered",
+          id: message.id,
+          results,
+          elapsed: performance.now() - startedAt,
+        },
+        transfer
+      );
+    }
+
+    self.onmessage = (event) => {
+      const message = event.data;
+      if (!message) return;
+      if (message.t === "font") registerFont(message);
+      else if (message.t === "raster") rasterBatch(message);
     };
 
-    function addTagIndex(charsByTag, index, tags) {
-        if (!tags || !tags.length) return;
-        for (let t = 0; t < tags.length; t++) {
-            const tag = tags[t];
-            let list = charsByTag.get(tag);
-            if (!list) {
-                list = [];
-                charsByTag.set(tag, list);
-            }
-            list.push(index);
-        }
-    }
+    self.postMessage({
+      t: "ready",
+      supported:
+        typeof self.fonts !== "undefined" && typeof FontFace === "function",
+    });
+  }
 
-    const emptyPerspectiveGeometry = { maxShiftX: 0, maxShiftY: 0, maxCharacterExtent: 0, perspectives: [] };
+  const glyphWorkerBatchMin = 24;
+  const glyphWorkerChunk = 96;
+  const glyphWorkerChunkCost = 1500000;
+  const glyphWorkerCostMin = 270000;
+  const glyphWorkerMaxDeferrals = 3;
+  const glyphWorkerAnimationGapMs = 250;
+  const glyphWorkerTimeoutMs = 10000;
+  const glyphWorkerFailedKeyLimit = 4000;
 
-    function applyPerspectiveSpacing(lineRuns, lineWidths, lineTextWidths, lineBounds, align, state) {
-        let maxWidth = 0;
-        const spansByPerspective = new Map();
-        for (let lineIndex = 0; lineIndex < lineRuns.length; lineIndex++) {
-            const runs = lineRuns[lineIndex];
-            const lineWidth = lineWidths[lineIndex];
-            const lineOffset = align === 'right' ? -lineWidth : align === 'center' ? -lineWidth / 2 : 0;
-            for (const run of runs) {
-                for (let i = 0; i < run.chars.length; i++) {
-                    const rc = run.chars[i];
-                    const position = run.positions[i];
-                    const localStartX = run.runStartX + position.shapedX;
-                    const localEndX = localStartX + position.advance + (rc._trailingCollapse || 0);
-                    for (const perspective of rc.perspectives || []) {
-                        let span = spansByPerspective.get(perspective);
-                        if (!span) {
-                            span = { perspective, minX: Infinity, maxX: -Infinity, lines: new Map() };
-                            spansByPerspective.set(perspective, span);
-                        }
-                        const startX = lineOffset + localStartX;
-                        const endX = lineOffset + localEndX;
-                        let lineSpan = span.lines.get(lineIndex);
-                        if (!lineSpan) {
-                            lineSpan = { startX: localStartX, endX: localEndX, lineOffset, inkMinX: Infinity, inkMaxX: -Infinity, height: rc.size || 0 };
-                            span.lines.set(lineIndex, lineSpan);
-                        } else {
-                            lineSpan.startX = Math.min(lineSpan.startX, localStartX);
-                            lineSpan.endX = Math.max(lineSpan.endX, localEndX);
-                            lineSpan.height = Math.max(lineSpan.height, rc.size || 0);
-                        }
-                        if (rc.char !== ' ' && rc.char !== '\u00A0') {
-                            const shape = getGlyphShapeForFontStyle(rc.char, run.fontStyle);
-                            const shapeStartX = localStartX + (position.advance - shape.advance) / 2 - shape.baselineOriginXEm;
-                            const shapeEndX = shapeStartX + shape.canvas.width / destScale;
-                            const shadow = rc.shadow || (state.textShadow.enabled ? state.textShadow : null);
-                            const border = rc.border || (state.textBorder.enabled ? state.textBorder : null);
-                            const padding = Math.max(
-                                (rc.blur || 0) / 100 * (rc.size || 0) * 0.5,
-                                shadow ? Math.max(0, shadow.blur) + Math.max(Math.abs(shadow.offsetX), Math.abs(shadow.offsetY)) : 0,
-                                border ? Math.max(0, border.size) : 0
-                            );
-                            const paddedStartX = lineOffset + shapeStartX - padding;
-                            const paddedEndX = lineOffset + shapeEndX + padding;
-                            lineSpan.inkMinX = Math.min(lineSpan.inkMinX, paddedStartX);
-                            lineSpan.inkMaxX = Math.max(lineSpan.inkMaxX, paddedEndX);
-                            span.minX = Math.min(span.minX, paddedStartX);
-                            span.maxX = Math.max(span.maxX, paddedEndX);
-                        }
-                    }
-                }
-            }
-        }
-        const lineContractions = lineRuns.map(() => []);
-        for (const span of spansByPerspective.values()) {
-            const sourceWidth = span.maxX - span.minX;
-            if (!(sourceWidth > 0)) continue;
-            const depth = clampRange(span.perspective.scaleStrength, 0, 0.85);
-            const projectX = x => {
-                const localX = x - span.minX;
-                return localX / (1 + depth * localX / sourceWidth);
-            };
-            for (const [lineIndex, lineSpan] of span.lines) {
-                if (!Number.isFinite(lineSpan.inkMaxX)) continue;
-                const projectedRightX = span.minX + projectX(lineSpan.inkMaxX);
-                lineContractions[lineIndex].push({
-                    endX: lineSpan.endX,
-                    delta: lineSpan.lineOffset + lineSpan.endX - projectedRightX
-                });
-            }
-        }
-        for (let lineIndex = 0; lineIndex < lineRuns.length; lineIndex++) {
-            const contractions = lineContractions[lineIndex]
-                .filter(span => Number.isFinite(span.delta) && Math.abs(span.delta) > 0.0001)
-                .sort((a, b) => a.endX - b.endX);
-            const runs = lineRuns[lineIndex];
-            const shiftedWidth = x => contractions.reduce((sum, span) =>
-                sum + (span.endX <= x ? span.delta : 0), 0);
-            for (const run of runs) {
-                const originalRunStart = run.runStartX;
-                const runShift = shiftedWidth(originalRunStart);
-                run.runStartX = originalRunStart - runShift;
-                let runEnd = run.runStartX;
-                for (let i = 0; i < run.positions.length; i++) {
-                    const position = run.positions[i];
-                    const originalX = originalRunStart + position.shapedX;
-                    const charShift = shiftedWidth(originalX);
-                    position.shapedX -= charShift - runShift;
-                    runEnd = Math.max(runEnd, run.runStartX + position.shapedX + position.advance);
-                }
-                run.runWidth = Math.max(0, runEnd - run.runStartX);
-            }
-            lineWidths[lineIndex] = Math.max(0, lineWidths[lineIndex] - contractions.reduce((sum, span) => sum + span.delta, 0));
-            lineTextWidths[lineIndex] = lineWidths[lineIndex];
-            if (lineBounds[lineIndex].minX === 0) lineBounds[lineIndex].maxX = lineWidths[lineIndex];
-            maxWidth = Math.max(maxWidth, lineWidths[lineIndex]);
-        }
-        return maxWidth;
-    }
+  const glyphWorker = {
+    worker: null,
+    url: null,
+    readyTimer: null,
+    enabled: true,
+    ready: false,
+    failed: false,
+    failReason: null,
+    nextBatchId: 1,
+    batches: new Map(),
+    pendingKeys: new Set(),
+    failedKeys: new Set(),
+    fontStates: new Map(),
+    waiters: new Map(),
+    prewarmed: false,
+  };
 
-    function buildPerspectiveGeometry(lineRuns) {
-        const perspectives = new Set();
-        let maxLineExtent = 0;
-        let maxLineHeight = 0;
-        for (let lineIndex = 0; lineIndex < lineRuns.length; lineIndex++) {
-            let lineExtent = 0;
-            for (const run of lineRuns[lineIndex]) {
-                for (const position of run.positions) lineExtent += position.advance;
-                for (let i = 0; i < run.chars.length; i++) {
-                    const rc = run.chars[i];
-                    maxLineHeight = Math.max(maxLineHeight, rc.size || 0);
-                    if (!rc.perspectives || !rc.perspectives.length) continue;
-                    for (const perspective of rc.perspectives) perspectives.add(perspective);
-                }
-            }
-            maxLineExtent = Math.max(maxLineExtent, lineExtent);
-        }
-        if (!perspectives.size) return emptyPerspectiveGeometry;
-        const perspectiveList = Array.from(perspectives);
-        const maxShiftX = perspectiveList.reduce((max, item) => Math.max(max, Math.abs(item.x)), 0);
-        const maxShiftY = perspectiveList.reduce((max, item) => Math.max(max, Math.abs(item.y)), 0);
-        const maxCharacterExtent = perspectiveList.some(item => item.rotation) ?
-            Math.max(maxLineExtent, maxLineHeight * lineRuns.length) : 0;
-        return { maxShiftX, maxShiftY, maxCharacterExtent, perspectives: perspectiveList };
-    }
+  function glyphWorkerUsable() {
+    return glyphWorker.enabled && glyphWorker.ready && !glyphWorker.failed;
+  }
 
-    function renderTarget(target) {
-        const startTime = perfStart();
-        const previousScale = destScale;
-        const state = getState(target);
-        destScale = resolutionScaleForState(state);
+  function fontIdFromCss(css) {
+    const match = /^"([^"]*)"/.exec(css);
+    return match ? match[1] : null;
+  }
+
+  function glyphWorkerHasFont(css) {
+    const id = fontIdFromCss(css);
+    return id !== null && glyphWorker.fontStates.get(id) === "ready";
+  }
+
+  function normalizeFontFamilyName(value) {
+    return Scratch.Cast.toString(value || "")
+      .trim()
+      .replace(/^["']|["']$/g, "")
+      .toLowerCase();
+  }
+
+  function absoluteFontSource(src, baseHref) {
+    return src.replace(
+      /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)/g,
+      (whole, doubleQuoted, singleQuoted, bare) => {
+        const raw =
+          doubleQuoted !== undefined
+            ? doubleQuoted
+            : singleQuoted !== undefined
+              ? singleQuoted
+              : bare;
         try {
-            return renderTargetNow(target);
-        } finally {
-            destScale = previousScale;
-            perfEnd('render.total', startTime);
+          return 'url("' + new URL(raw, baseHref).href + '")';
+        } catch (e) {
+          return whole;
         }
+      }
+    );
+  }
+
+  function collectFontFaceDescriptors(fontId) {
+    const wanted = normalizeFontFamilyName(fontId);
+    const faces = [];
+    const visited = new Set();
+    const visitRules = (rules, baseHref) => {
+      for (let i = 0; i < rules.length; i++) {
+        const rule = rules[i];
+        if (
+          typeof CSSFontFaceRule !== "undefined" &&
+          rule instanceof CSSFontFaceRule
+        ) {
+          const style = rule.style;
+          if (
+            normalizeFontFamilyName(style.getPropertyValue("font-family")) !==
+            wanted
+          )
+            continue;
+          const faceSrc = style.getPropertyValue("src");
+          if (!faceSrc) continue;
+          faces.push({
+            src: absoluteFontSource(faceSrc, baseHref),
+            weight: style.getPropertyValue("font-weight") || "normal",
+            style: style.getPropertyValue("font-style") || "normal",
+            stretch: style.getPropertyValue("font-stretch") || "normal",
+            unicodeRange:
+              style.getPropertyValue("unicode-range") || "U+0-10FFFF",
+          });
+        } else if (
+          typeof CSSImportRule !== "undefined" &&
+          rule instanceof CSSImportRule
+        ) {
+          if (rule.styleSheet) visitSheet(rule.styleSheet);
+        } else if (rule.cssRules) {
+          visitRules(rule.cssRules, baseHref);
+        }
+      }
+    };
+    const visitSheet = (sheet) => {
+      if (!sheet || visited.has(sheet)) return;
+      visited.add(sheet);
+      let rules = null;
+      try {
+        rules = sheet.cssRules;
+      } catch (e) {
+        return;
+      }
+      if (rules) visitRules(rules, sheet.href || document.baseURI);
+    };
+    for (const sheet of Array.from(document.styleSheets)) visitSheet(sheet);
+    if (document.adoptedStyleSheets) {
+      for (const sheet of Array.from(document.adoptedStyleSheets))
+        visitSheet(sheet);
     }
+    return faces;
+  }
 
-    function renderTargetNow(target) {
-        const state = getState(target);
-        if (!state.visible) return;
-        if (state.renderInFlight) {
-            state.renderQueued = true;
-            return state.renderPromise || Promise.resolve();
-        }
+  const fontProbeStrings = [
+    "Hxg",
+    "\u03A9\u0416\u05E9\u0628\u0905\u0E01\u3042\u6F22\uD55C",
+  ];
+  const fontProbeBaselines = ["monospace", "sans-serif", "serif"];
+  const fontProbeBaselineWidths = new Map();
+  const textFontVerdicts = new Map();
+  const textFontPending = new Set();
+  let fontProbeContext = null;
 
-        const shapeKey = getShapeKey(state);
-        const layoutKey = getLayoutKey(state);
-        let layout = state.layout;
-        if (state.shapeKey !== shapeKey || state.layoutKey !== layoutKey || !layout || state.fontsPendingAtMeasure ||
-            !layout.lineHasArrangement || !layout.lineVerticalOffsets || !layout.lineBounds) {
-            const richChars = parseRichText(state.rawText, state.baseStyle);
-            applyCharacterStyleOverrides(richChars, state.charStyleOverrides);
-            const families = richChars.families;
-            state.layoutFamilies = families;
-            let fontsPending = false;
-            for (const family of families) {
-                if (!loadedDocumentFonts.has(family)) fontsPending = true;
-                ensureDocumentFont(family);
-            }
-            if (fontsPending && !state.hasPaintedOnce) {
-                return;
-            }
-            ensureFontCoverage(richChars);
-            const layoutStart = perfStart();
-            const measured = measureRichText(glyphMeasureCtx, richChars, state);
-            perfEnd('render.layout', layoutStart);
-            layout = measured;
-            state.shapeKey = shapeKey;
-            state.layout = layout;
-            state.fontsPendingAtMeasure = fontsPending;
-        }
-        state.layoutKey = layoutKey;
-        if (!layout.perspectiveSpacingApplied) {
-            let maxWidthAfterPerspective = applyPerspectiveSpacing(
-                layout.lineRuns, layout.lineWidths, layout.lineTextWidths, layout.lineBounds, state.align, state
-            );
-            for (let li = 0; li < layout.lineWidths.length; li++) {
-                if (!layout.lineHasArrangement || !layout.lineHasArrangement[li]) continue;
-                layout.lineWidths[li] = Math.max(
-                    layout.lineWidths[li],
-                    layout.lineBounds[li].maxX - layout.lineBounds[li].minX
-                );
-                maxWidthAfterPerspective = Math.max(maxWidthAfterPerspective, layout.lineWidths[li]);
-            }
-            layout.maxWidth = maxWidthAfterPerspective;
-            layout.perspectiveSpacingApplied = true;
-        }
-        const {
-            lines,
-            lineWidths,
-            lineTextWidths,
-            lineBounds,
-            lineHasArrangement,
-            lineVerticalOffsets,
-            lineVerticalOriginOffset,
-            totalHeight,
-            maxWidth,
-            lineRuns,
-            maxShadowExtent,
-            maxBorderExtent,
-            maxBlurExtent
-        } = layout;
-        let perspectiveGeometry = layout.perspectiveGeometry;
-        if (!perspectiveGeometry) {
-            perspectiveGeometry = buildPerspectiveGeometry(lineRuns);
-            layout.perspectiveGeometry = perspectiveGeometry;
-        }
+  function faceFamilyName(face) {
+    return face.family.replace(/^["']|["']$/g, "");
+  }
 
-        const lineHeight = state.baseStyle.size * state.lineSpacing;
+  function quoteFontFamily(family) {
+    return '"' + family.replace(/["\\]/g, "\\$&") + '"';
+  }
 
-        const decorationPad = Math.max(
-            0,
-            Scratch.Cast.toNumber(state.textBackground.padding),
-            Scratch.Cast.toNumber(state.textBackground.padding) + Scratch.Cast.toNumber(state.textBackgroundBorder.size),
-            Scratch.Cast.toNumber(state.textBorder.size),
-            Scratch.Cast.toNumber(state.textShadow.blur) * 3 + Math.abs(Scratch.Cast.toNumber(state.textShadow.offsetX)),
-            Scratch.Cast.toNumber(state.textShadow.blur) * 3 + Math.abs(Scratch.Cast.toNumber(state.textShadow.offsetY)),
-            maxShadowExtent || 0,
-            maxBorderExtent || 0
-        );
-        const basePad = Math.max(
-            64,
-            state.baseStyle.size * 2,
-            decorationPad + state.baseStyle.size,
-            decorationPad + (maxBlurExtent || 0) + 2
-        );
-        let padX = Math.max(
-            basePad,
-            basePad + (layout.arrangementExtentX || 0),
-            perspectiveGeometry.maxShiftX + perspectiveGeometry.maxCharacterExtent + decorationPad
-        );
-        let padY = Math.max(
-            basePad,
-            basePad + (layout.arrangementExtentY || 0),
-            perspectiveGeometry.maxShiftY + perspectiveGeometry.maxCharacterExtent + decorationPad
-        );
+  function fontDrawsProbe(family, probe) {
+    if (!fontProbeContext)
+      fontProbeContext = document.createElement("canvas").getContext("2d");
+    const context = fontProbeContext;
+    const quoted = quoteFontFamily(family);
+    return fontProbeBaselines.some((baseline) => {
+      const key = baseline + "\u0001" + probe;
+      let baseWidth = fontProbeBaselineWidths.get(key);
+      if (baseWidth === undefined) {
+        context.font = "64px " + baseline;
+        baseWidth = context.measureText(probe).width;
+        fontProbeBaselineWidths.set(key, baseWidth);
+      }
+      context.font = "64px " + quoted + ", " + baseline;
+      return context.measureText(probe).width !== baseWidth;
+    });
+  }
 
-        ensureTypingBox(state);
-        let effectiveMaxWidth = Math.max(state.maxWidth && state.maxWidth > 0 ? state.maxWidth : maxWidth, maxWidth);
-        let effectiveMaxHeight = state.maxHeight && state.maxHeight > 0 ? state.maxHeight : totalHeight;
-        if (state.typingBoxWidth > effectiveMaxWidth) effectiveMaxWidth = state.typingBoxWidth;
-        if (state.typingBoxHeight > effectiveMaxHeight) effectiveMaxHeight = state.typingBoxHeight;
+  function probeTextFontFamily(family, probe) {
+    return document.fonts
+      .load("64px " + quoteFontFamily(family), probe)
+      .then((faces) => faces.length > 0 && fontDrawsProbe(family, probe));
+  }
 
-        let minCharacterX = 0;
-        let maxCharacterX = 0;
-        let minCharacterY = 0;
-        let maxCharacterY = 0;
-        const characterGrace = Math.max(2, 2 / destScale);
-        const charOverrides = state.charOverrides;
-        for (let li = 0; li < lineRuns.length; li++) {
-            const centerLineW = state.typingBoxLineWidths && state.typingBoxLineWidths.length === lines.length ?
-                state.typingBoxLineWidths[li] : lineTextWidths[li];
-            const bounds = {
-                minX: lineBounds[li].minX,
-                maxX: Math.max(lineBounds[li].maxX, centerLineW)
-            };
-            const lineShift = getLineAlignmentShift(state.align, effectiveMaxWidth, bounds);
-            const justifySpaceCount = state.align === 'justify' && li < lines.length - 1 &&
-                effectiveMaxWidth > lineWidths[li] ?
-                lines[li].filter(rc => rc.char === ' ').length : 0;
-            const justifyExtra = justifySpaceCount > 0 ?
-                (effectiveMaxWidth - lineWidths[li]) / justifySpaceCount : 0;
-            const lineCenterY = -totalHeight / 2 + lineVerticalOriginOffset +
-                (li * lineHeight) + lineVerticalOffsets[li] + lineHeight * 0.5;
-            let spacesBefore = 0;
+  function classifyTextFontFamily(family) {
+    if (textFontPending.has(family)) return;
+    textFontPending.add(family);
+    probeTextFontFamily(family, fontProbeStrings[0])
+      .then(
+        (isText) => isText || probeTextFontFamily(family, fontProbeStrings[1])
+      )
+      .catch(() => true)
+      .then((isText) => {
+        textFontVerdicts.set(family, isText);
+        textFontPending.delete(family);
+      });
+  }
 
-            for (const run of lineRuns[li]) {
-                for (let i = 0; i < run.chars.length; i++) {
-                    const rc = run.chars[i];
-                    const pos = run.positions[i];
-                    if (rc.char === ' ' || rc.char === '\u00A0' || rc.char === '\n') {
-                        if (rc.char === ' ') spacesBefore++;
-                        continue;
-                    }
-                    const index = run.startIndex + i;
-                    const override = charOverrides[index] || emptyOverride;
-                    const scaleY = rc.dimensionScaleY || 1;
-                    const scaleX = rc.dimensionScaleX || 1;
-                    const shape = getGlyphShapeForFontStyle(rc.char, run.fontStyle);
-                    if (!shape) continue;
-                    const charCenterX = lineHasArrangement[li] ?
-                        lineShift + rc._flowCenterX + (rc.arrangementOffset ? 0 : spacesBefore * justifyExtra) + (override.x || 0) :
-                        lineShift + run.runStartX + pos.shapedX + pos.advance / 2 + spacesBefore * justifyExtra + (override.x || 0);
-                    const charCenterY = lineCenterY - (rc.arrangementOffset ? rc.arrangementOffset.y : 0) - (override.y || 0);
-                    const advanceCenterX = shape.baselineOriginXEm + shape.advance / 2;
-                    const baselineY = (shape.fontAscentEm - shape.fontDescentEm) / 2;
-                    const drawX = charCenterX - advanceCenterX * scaleX;
-                    const drawY = charCenterY + baselineY - shape.baselineOriginYEm * scaleY;
-                    const glyphWidth = shape.canvas.width / destScale;
-                    const glyphHeight = shape.canvas.height / destScale;
-                    const pivotX = glyphWidth / 2;
-                    const pivotY = glyphHeight / 2;
-                    const rotation = -(override.rotation || 0) * Math.PI / 180;
-                    const rotationCos = Math.cos(rotation);
-                    const rotationSin = Math.sin(rotation);
-                    const characterScale = override.scale == null ? 1 : override.scale;
+  function isTextFontFamily(family) {
+    const known = textFontVerdicts.get(family);
+    if (known !== undefined) return known;
+    if (fontDrawsProbe(family, fontProbeStrings[0])) {
+      textFontVerdicts.set(family, true);
+      return true;
+    }
+    classifyTextFontFamily(family);
+    return false;
+  }
 
-                    for (let corner = 0; corner < 4; corner++) {
-                        const relX = (corner & 1 ? glyphWidth * scaleX : 0) - pivotX;
-                        const relY = (corner & 2 ? glyphHeight * scaleY : 0) - pivotY;
-                        const x = drawX + pivotX + (relX * rotationCos - relY * rotationSin) * characterScale;
-                        const y = drawY + pivotY + (relX * rotationSin + relY * rotationCos) * characterScale;
-                        minCharacterX = Math.min(minCharacterX, x);
-                        maxCharacterX = Math.max(maxCharacterX, x);
-                        minCharacterY = Math.min(minCharacterY, y);
-                        maxCharacterY = Math.max(maxCharacterY, y);
-                    }
-                    if (rc.char === ' ') spacesBefore++;
-                }
-            }
-        }
-        padX = Math.max(
-            padX,
-            -minCharacterX - effectiveMaxWidth / 2 + characterGrace,
-            maxCharacterX - effectiveMaxWidth / 2 + characterGrace
-        );
-        padY = Math.max(
-            padY,
-            -minCharacterY - effectiveMaxHeight / 2 + characterGrace,
-            maxCharacterY - effectiveMaxHeight / 2 + characterGrace
-        );
+  function classifyDocumentFonts() {
+    if (!document.fonts) return;
+    for (const face of Array.from(document.fonts)) {
+      const family = faceFamilyName(face);
+      if (!fontIds.includes(family)) isTextFontFamily(family);
+    }
+  }
 
-        const docW = Math.ceil(effectiveMaxWidth + padX * 2);
-        const docH = Math.ceil(effectiveMaxHeight + padY * 2);
+  function documentHasFontFace(fontId) {
+    const wanted = normalizeFontFamilyName(fontId);
+    try {
+      return Array.from(document.fonts).some(
+        (face) => normalizeFontFamilyName(face.family) === wanted
+      );
+    } catch (e) {
+      return true;
+    }
+  }
 
-        const originX = docW / 2;
-        const originY = state.growDownwardOnly ? (padY + totalHeight / 2) : docH / 2;
-        const anchorY = state.growDownwardOnly ? (padY + lineHeight / 2) : originY;
+  function registerWorkerFont(fontId) {
+    if (!glyphWorkerUsable() || glyphWorker.fontStates.has(fontId)) return;
+    const faces = collectFontFaceDescriptors(fontId);
+    if (!faces.length && documentHasFontFace(fontId)) {
+      glyphWorker.fontStates.set(fontId, "unavailable");
+      return;
+    }
+    glyphWorker.fontStates.set(fontId, "pending");
+    glyphWorker.worker.postMessage({
+      t: "font",
+      id: fontId,
+      faces,
+    });
+  }
 
-        let textBoxOffsetX = 0;
-        let textBoxWidth = maxWidth;
-        if (lineWidths.length > 0) {
-            const typingBoxLineWidths = state.typingBoxLineWidths;
-            const isFinalTypingLine = !!typingBoxLineWidths && typingBoxLineWidths.length === lines.length;
-            let textBoxMinX = Infinity;
-            let textBoxMaxX = -Infinity;
-            for (let li = 0; li < lineWidths.length; li++) {
-                const centerLineW = isFinalTypingLine ? typingBoxLineWidths[li] : lineTextWidths[li];
-                const bounds = {
-                    minX: lineBounds[li].minX,
-                    maxX: Math.max(lineBounds[li].maxX, centerLineW)
-                };
-                const lineShift = getLineAlignmentShift(state.align, effectiveMaxWidth, bounds);
-                textBoxMinX = Math.min(textBoxMinX, lineShift + bounds.minX);
-                textBoxMaxX = Math.max(textBoxMaxX, lineShift + bounds.maxX);
-            }
-            textBoxOffsetX = (textBoxMinX + textBoxMaxX) / 2;
-            textBoxWidth = textBoxMaxX - textBoxMinX;
-        }
+  function releaseGlyphWorkerResources() {
+    clearTimeout(glyphWorker.readyTimer);
+    glyphWorker.readyTimer = null;
+    for (const batch of glyphWorker.batches.values()) clearTimeout(batch.timer);
+    glyphWorker.batches.clear();
+    glyphWorker.pendingKeys.clear();
+    if (glyphWorker.worker) {
+      glyphWorker.worker.onmessage = null;
+      glyphWorker.worker.onerror = null;
+      glyphWorker.worker.onmessageerror = null;
+      glyphWorker.worker.terminate();
+      glyphWorker.worker = null;
+    }
+    if (glyphWorker.url) {
+      URL.revokeObjectURL(glyphWorker.url);
+      glyphWorker.url = null;
+    }
+  }
 
-        const geometryKey = getPaintOpsGeometryKey(state, layoutKey) + '\u0004' + docW + '\u0004' + docH + '\u0004' + (state.growDownwardOnly ? 1 : 0);
-        const paintOpsKey = geometryKey + '\u0004' + state.charMasksVersion + '\u0004' + state.charTransformsVersion;
-        let paintOps = state.paintOps;
-        let charBoxes = state.charBoxes;
+  function flushAllGlyphWaiters() {
+    const targets = Array.from(glyphWorker.waiters.keys());
+    glyphWorker.waiters.clear();
+    for (const target of targets) scheduleRender(target);
+  }
 
-        const geometryUnchanged = state.paintOpsGeometryKey === geometryKey &&
-            state.paintOpsLayout === layout && !!paintOps;
-        let transformsUnchanged = state.paintOpsTransformsVersion === state.charTransformsVersion;
-        let transformsUpdatedInPlace = false;
+  function failGlyphWorker(reason) {
+    glyphWorker.failed = true;
+    glyphWorker.ready = false;
+    glyphWorker.failReason = reason;
+    glyphWorker.fontStates.clear();
+    releaseGlyphWorkerResources();
+    flushAllGlyphWaiters();
+  }
 
-        if (geometryUnchanged && !transformsUnchanged && state.animationDirtyVersion === state.charTransformsVersion &&
-            state.animationDirtyBaseVersion === state.paintOpsTransformsVersion &&
-            state.paintOpsMasksVersion === state.charMasksVersion &&
-            state.animationDirtyIndices.size && state.paintOpsByCharIndex) {
-            for (const index of state.animationDirtyIndices) {
-                const op = state.paintOpsByCharIndex[index];
-                if (!op) continue;
-                const override = state.charOverrides[index] || emptyOverride;
-                op.x = op.baseX + (override.x || 0);
-                op.y = op.baseY - (override.y || 0);
-                op.rotation = override.rotation || 0;
-                op.opacity = override.opacity == null ? 1 : override.opacity;
-                op.scale = override.scale == null ? 1 : override.scale;
-                const box = charBoxes[index];
-                if (box) {
-                    box.x = op.x - originX;
-                    box.y = originY - op.y;
-                }
-            }
-            state.animationDirtyIndices.clear();
-            state.paintOpsTransformsVersion = state.charTransformsVersion;
-            state.paintOpsKey = paintOpsKey;
-            transformsUnchanged = true;
-            transformsUpdatedInPlace = true;
-        }
+  function destroyGlyphWorker() {
+    glyphWorker.enabled = false;
+    glyphWorker.ready = false;
+    glyphWorker.fontStates.clear();
+    releaseGlyphWorkerResources();
+    glyphWorker.waiters.clear();
+  }
 
-        if (!transformsUpdatedInPlace && geometryUnchanged && transformsUnchanged && state.paintOpsKey !== paintOpsKey) {
-            for (let i = 0; i < paintOps.length; i++) {
-                const op = paintOps[i];
-                op.mask = state.charMasks[op.charIndex] || null;
-            }
-            state.paintOpsKey = paintOpsKey;
-            state.paintOpsMasksVersion = state.charMasksVersion;
-
-            const fingerprint = fingerprintMaskOps(paintOps, docW, docH);
-            if (fingerprint === state.paintFingerprint && state.skinId !== null) {
-                state.paintDirty = false;
-                return;
-            }
-            state.paintFingerprint = fingerprint;
-        } else if (!transformsUpdatedInPlace && (state.paintOpsKey !== paintOpsKey || state.paintOpsLayout !== layout || !paintOps)) {
-            if (state.charBoxesLayout !== layout) {
-                charBoxes = [];
-                state.charBoxesLayout = layout;
-            }
-            const charsByTag = layout.charsByTag;
-            const prevPaintOps = paintOps;
-            const opPool = state.paintOpPool || (state.paintOpPool = []);
-            const paintOpsByCharIndex = [];
-            if (prevPaintOps) {
-                for (let i = prevPaintOps.length - 1; i >= 0; i--) opPool.push(prevPaintOps[i]);
-            }
-            paintOps = [];
-            const letterSpacing = state.letterSpacing || 0;
-            const typingBoxLineWidths = state.typingBoxLineWidths;
-            const isFinalTypingLine = !!typingBoxLineWidths && typingBoxLineWidths.length === lines.length;
-            const charOverrides = state.charOverrides;
-
-            for (let li = 0; li < lines.length; li++) {
-                const line = lines[li];
-                const runs = lineRuns[li];
-                const lineW = lineWidths[li];
-                const centerLineW = isFinalTypingLine ? typingBoxLineWidths[li] : lineTextWidths[li];
-                const justifySpaceCount = state.align === 'justify' && li < lines.length - 1 &&
-                    effectiveMaxWidth > lineW ?
-                    line.filter(rc => rc.char === ' ').length : 0;
-                const justifyExtra = justifySpaceCount > 0 ?
-                    (effectiveMaxWidth - lineW) / justifySpaceCount : 0;
-                const bounds = {
-                    minX: lineBounds[li].minX,
-                    maxX: Math.max(lineBounds[li].maxX, centerLineW)
-                };
-                const lineShift = getLineAlignmentShift(state.align, effectiveMaxWidth, bounds);
-                const lineX = originX + lineShift;
-
-                const textStartY = originY - totalHeight / 2;
-                const baseCenterY = textStartY + lineVerticalOriginOffset +
-                    (li * lineHeight) + lineVerticalOffsets[li] + lineHeight * 0.5;
-
-                let spacesBefore = 0;
-                for (const run of runs) {
-                    const rc0 = run.chars[0];
-
-                    const underline = !!rc0.underline;
-                    const strike = !!rc0.strike;
-                    const style = run.fontStyle;
-                    const runOriginX = lineX + run.runStartX;
-
-                    for (let i = 0; i < run.chars.length; i++) {
-                        const rc = run.chars[i];
-                        const pos = run.positions[i];
-                        const index = run.startIndex + i;
-                        const o = charOverrides[index] || emptyOverride;
-
-                        const arrangementOffset = rc.arrangementOffset || emptyOverride;
-                        const charCenterX = lineHasArrangement[li] ?
-                            originX + lineShift + rc._flowCenterX + (rc.arrangementOffset ? 0 : spacesBefore * justifyExtra) + o.x :
-                            runOriginX + pos.shapedX + pos.advance / 2 + spacesBefore * justifyExtra + o.x;
-                        const charCenterY = baseCenterY - (rc.arrangementOffset ? arrangementOffset.y : 0) - o.y;
-                        const rotation = o.rotation || 0;
-                        const opacity = o.opacity == null ? 1 : o.opacity;
-                        const scale = o.scale == null ? 1 : o.scale;
-                        const ch = rc.char === ' ' ? '\u00A0' : rc.char;
-                        const mask = state.charMasks[index] || null;
-
-                        const op = opPool.length ? opPool.pop() : {};
-                        op.text = ch;
-                        op.image = rc.image || null;
-                        op.x = charCenterX;
-                        op.y = charCenterY;
-                        op.baseX = charCenterX - o.x;
-                        op.baseY = charCenterY + o.y;
-                        op.rotation = rotation;
-                        op.opacity = opacity;
-                        op.scale = scale;
-                        op.perspectives = rc.perspectives || null;
-                        op.color = o.color || rc.color;
-                        op.font = style;
-                        op.rawFontFamily = rc0.font;
-                        op.letterSpacing = letterSpacing;
-                        op.underline = underline;
-                        op.strike = strike;
-                        op.width = pos.advance;
-                        op.dimensionScaleX = rc.dimensionScaleX || 1;
-                        op.dimensionScaleY = rc.dimensionScaleY || 1;
-                        op.mask = mask;
-                        op.charIndex = index;
-                        op.gradient = o.color ? null : (rc.gradient || null);
-                        op.gradientSpanId = o.color ? null : (rc.gradientSpanId || null);
-                        op.gradientOccurrenceIndex = o.color ? -1 : (rc.gradientOccurrenceIndex != null ? rc.gradientOccurrenceIndex : -1);
-                        op.blur = rc.blur || 0;
-                        op.shadow = rc.shadow || null;
-                        op.border = rc.border || null;
-                        op.layer = rc.layer || 0;
-                        op.fx = resolveEffectState(rc.effects, state.charEffects ? state.charEffects[index] : null);
-                        paintOps.push(op);
-                        paintOpsByCharIndex[index] = op;
-
-                        if (rc.char === ' ') spacesBefore++;
-
-                        let box = charBoxes[index];
-                        if (!box) {
-                            box = {
-                                index,
-                                char: rc.char,
-                                tags: rc.tags,
-                                style: characterStyleSnapshot(rc)
-                            };
-                            charBoxes[index] = box;
-                        } else if (!styleSnapshotMatches(box.style, rc)) {
-                            box.style = characterStyleSnapshot(rc);
-                        }
-                        box.width = pos.advance;
-                        box.height = rc.size * (rc.dimensionScaleY || 1);
-                        box.x = charCenterX - originX;
-                        box.y = originY - charCenterY;
-                    }
-                }
-            }
-
-            state.paintOps = paintOps;
-            state.paintOpsByCharIndex = paintOpsByCharIndex;
-            state.paintOpsKey = paintOpsKey;
-            state.paintOpsGeometryKey = geometryKey;
-            state.paintOpsLayout = layout;
-            state.paintOpsTransformsVersion = state.charTransformsVersion;
-            state.paintOpsMasksVersion = state.charMasksVersion;
-            state.animationDirtyIndices.clear();
-            state.charBoxes = charBoxes;
-            state.charsByTag = charsByTag;
-            state.drawableWidth = docW;
-            state.drawableHeight = docH;
-
-            const fingerprint = fingerprintPaintOps(paintOps, docW, docH, state.align, layout.dimensions);
-            if (fingerprint === state.paintFingerprint && state.skinId !== null) {
-                state.paintDirty = false;
-                return;
-            }
-            state.paintFingerprint = fingerprint;
-        } else if (!transformsUpdatedInPlace) {
-            if (state.paintFingerprint !== null && state.skinId !== null) {
-                state.paintDirty = false;
-                return;
-            }
-        }
-
-        const cullInfo = state.cullOffscreen ? computeCull(target, state, docW, docH, originX, anchorY != null ? anchorY : originY) : null;
-        const hasPerspective = !!(layout.perspectiveGeometry && layout.perspectiveGeometry.perspectives.length);
-        const cull = !layout.hasArrangement && !hasPerspective && cullInfo && !cullInfo.unknown ? cullInfo : null;
-        if (deferForWorkerGlyphs(target, state, paintOps, cull)) {
-            state.paintFingerprint = null;
-            return;
-        }
+  function resolveGlyphWaiters(keys) {
+    for (const [target, needed] of glyphWorker.waiters) {
+      for (const key of keys) needed.delete(key);
+      if (!needed.size) {
         glyphWorker.waiters.delete(target);
-
-        state.renderQueued = false;
-        state.cullRegion = cullInfo;
-        state.cullBounds = cull ? { docW: cull.docW, docH: cull.docH, anchorX: cull.anchorX, anchorY: cull.anchorY } : null;
-        const compositeStart = perfStart();
-        compositeGlyphsAndPush(target, state, paintOps, docW, docH, textBoxWidth, totalHeight, textBoxOffsetX, originX, originY, anchorY, cull);
-        perfEnd('render.composite', compositeStart);
-        state.lastPaintAt = performance.now();
-        state.workerDeferrals = 0;
-        state.paintDirty = false;
-        state.hasPaintedOnce = true;
-        state.renderInFlight = false;
-        state.renderPromise = null;
-        if (state.renderQueued) {
-            state.renderQueued = false;
-            scheduleRender(target);
-        }
-        return Promise.resolve();
+        scheduleRender(target);
+      }
     }
+  }
 
-    const lastCompositeCrop = {
-        x: 0,
-        y: 0,
-        scale: destScale
+  function insertGlyphShape(key, shape) {
+    makeRoomInGlyphCache();
+    glyphCache.set(key, shape);
+    glyphCacheBytes += shape.bytes;
+  }
+
+  const glyphUploadBudgetMs = 4;
+  const glyphUploadQueue = [];
+  let glyphUploadScheduled = false;
+
+  function pumpGlyphUploads() {
+    glyphUploadScheduled = false;
+    const startTime = perfStart();
+    const compositor = getGLCompositor();
+    const deadline = performance.now() + glyphUploadBudgetMs;
+    const doneKeys = [];
+    while (glyphUploadQueue.length) {
+      const entry = glyphUploadQueue.shift();
+      if (compositor && glyphCache.get(entry.key) === entry.shape)
+        compositor.getGlyphTexture(entry.shape);
+      doneKeys.push(entry.key);
+      if (performance.now() >= deadline) break;
+    }
+    perfEnd("glyph.upload", startTime);
+    resolveGlyphWaiters(doneKeys);
+    if (glyphUploadQueue.length) scheduleGlyphUploads();
+  }
+
+  function scheduleGlyphUploads() {
+    if (glyphUploadScheduled) return;
+    glyphUploadScheduled = true;
+    requestAnimationFrame(pumpGlyphUploads);
+  }
+
+  function receiveWorkerGlyphs(message) {
+    const batch = glyphWorker.batches.get(message.id);
+    if (!batch) {
+      for (const result of message.results) {
+        if (result.bitmap) result.bitmap.close();
+      }
+      return;
+    }
+    clearTimeout(batch.timer);
+    glyphWorker.batches.delete(message.id);
+    perfEnd("glyph.worker.roundtrip", batch.startedAt);
+    perfRecord("glyph.worker.raster", message.elapsed);
+    const immediateKeys = [];
+    let queued = false;
+    for (const result of message.results) {
+      glyphWorker.pendingKeys.delete(result.key);
+      if (result.failed || !result.bitmap) {
+        if (glyphWorker.failedKeys.size >= glyphWorkerFailedKeyLimit)
+          glyphWorker.failedKeys.clear();
+        glyphWorker.failedKeys.add(result.key);
+        immediateKeys.push(result.key);
+        continue;
+      }
+      if (glyphCache.has(result.key)) {
+        result.bitmap.close();
+        immediateKeys.push(result.key);
+        continue;
+      }
+      const shape = buildGlyphShape(
+        result.bitmap,
+        result.box,
+        false,
+        result.scale
+      );
+      insertGlyphShape(result.key, shape);
+      glyphUploadQueue.push({
+        key: result.key,
+        shape,
+      });
+      queued = true;
+    }
+    if (queued) scheduleGlyphUploads();
+    if (immediateKeys.length) resolveGlyphWaiters(immediateKeys);
+  }
+
+  function onGlyphWorkerMessage(event) {
+    const message = event.data;
+    if (!message) return;
+    if (message.t === "ready") {
+      clearTimeout(glyphWorker.readyTimer);
+      glyphWorker.readyTimer = null;
+      if (!message.supported) {
+        failGlyphWorker("no-font-api");
+        return;
+      }
+      glyphWorker.ready = true;
+      for (const fontId of loadedDocumentFonts) registerWorkerFont(fontId);
+    } else if (message.t === "fontStatus") {
+      glyphWorker.fontStates.set(
+        message.id,
+        message.ok ? "ready" : "unavailable"
+      );
+      if (message.ok && message.id === defaultBaseStyle().font)
+        prewarmDefaultGlyphs();
+    } else if (message.t === "rastered") {
+      receiveWorkerGlyphs(message);
+    }
+  }
+
+  function startGlyphWorker() {
+    if (glyphWorker.worker || glyphWorker.failed) return;
+    if (
+      typeof Worker !== "function" ||
+      typeof OffscreenCanvas !== "function" ||
+      typeof Blob !== "function" ||
+      typeof URL === "undefined" ||
+      typeof URL.createObjectURL !== "function"
+    ) {
+      failGlyphWorker("unsupported");
+      return;
+    }
+    try {
+      const source =
+        computeGlyphBox.toString() +
+        "\n(" +
+        glyphWorkerMain.toString() +
+        ")();";
+      glyphWorker.url = URL.createObjectURL(
+        new Blob([source], {
+          type: "text/javascript",
+        })
+      );
+      glyphWorker.worker = new Worker(glyphWorker.url);
+    } catch (e) {
+      failGlyphWorker("spawn");
+      return;
+    }
+    glyphWorker.worker.onmessage = onGlyphWorkerMessage;
+    glyphWorker.worker.onerror = () => failGlyphWorker("error");
+    glyphWorker.worker.onmessageerror = () => failGlyphWorker("messageerror");
+    glyphWorker.readyTimer = setTimeout(() => {
+      if (!glyphWorker.ready) failGlyphWorker("timeout");
+    }, glyphWorkerTimeoutMs);
+  }
+
+  function setGlyphWorkerEnabled(enabled) {
+    glyphWorker.enabled = Scratch.Cast.toBoolean(enabled);
+    if (glyphWorker.enabled && glyphWorker.ready) {
+      for (const fontId of loadedDocumentFonts) registerWorkerFont(fontId);
+    }
+  }
+
+  function glyphWorkerStatus() {
+    const fonts = {};
+    for (const [id, state] of glyphWorker.fontStates) fonts[id] = state;
+    return {
+      hasWorker: !!glyphWorker.worker,
+      enabled: glyphWorker.enabled,
+      ready: glyphWorker.ready,
+      failed: glyphWorker.failed,
+      failReason: glyphWorker.failReason,
+      fonts,
+      pendingGlyphs: glyphWorker.pendingKeys.size,
+      cachedGlyphs: glyphCache.size,
     };
+  }
 
-    function paintOpsHaveMask(paintOps) {
-        for (let i = 0; i < paintOps.length; i++) {
-            if (paintOps[i].mask) return true;
+  function glyphRasterCost(size, scale = destScale) {
+    const px = Math.max(1, Math.round(size * scale));
+    return px * px * 1.3;
+  }
+
+  function chunkGlyphRequests(requests) {
+    const chunks = [];
+    let chunk = [];
+    let cost = 0;
+    for (const request of requests) {
+      chunk.push(request);
+      cost += glyphRasterCost(request.size, request.scale);
+      if (chunk.length >= glyphWorkerChunk || cost >= glyphWorkerChunkCost) {
+        chunks.push(chunk);
+        chunk = [];
+        cost = 0;
+      }
+    }
+    if (chunk.length) chunks.push(chunk);
+    return chunks;
+  }
+
+  function dispatchGlyphRequests(requests) {
+    if (!requests.length || !glyphWorkerUsable()) return;
+    for (const chunk of chunkGlyphRequests(requests)) {
+      const id = glyphWorker.nextBatchId++;
+      const items = chunk.map((request) => {
+        glyphWorker.pendingKeys.add(request.key);
+        return {
+          key: request.key,
+          char: request.char,
+          css: request.css,
+          px: Math.max(1, Math.round(request.size * request.scale)),
+          scale: request.scale,
+          weight: request.weight,
+          style: request.style,
+        };
+      });
+      glyphWorker.batches.set(id, {
+        keys: items.map((item) => item.key),
+        startedAt: perfStart(),
+        timer: setTimeout(
+          () => failGlyphWorker("timeout"),
+          glyphWorkerTimeoutMs
+        ),
+      });
+      glyphWorker.worker.postMessage({
+        t: "raster",
+        id,
+        items,
+      });
+    }
+  }
+
+  function prewarmDefaultGlyphs() {
+    if (glyphWorker.prewarmed) return;
+    glyphWorker.prewarmed = true;
+    const base = defaultBaseStyle();
+    const css = cssFontFamily(base.font);
+    const requests = [];
+    for (let code = 33; code <= 126; code++) {
+      const char = String.fromCharCode(code);
+      const scale = resolutionScaleForMode(globalTextResolution);
+      const key = glyphCacheKey(
+        char,
+        css,
+        base.size,
+        "normal",
+        "normal",
+        scale
+      );
+      if (glyphCache.has(key) || glyphWorker.pendingKeys.has(key)) continue;
+      requests.push({
+        key,
+        char,
+        css,
+        size: base.size,
+        scale,
+        weight: "normal",
+        style: "normal",
+      });
+    }
+    dispatchGlyphRequests(requests);
+  }
+
+  function deferForWorkerGlyphs(target, state, paintOps, cull) {
+    if (!glyphWorkerUsable()) return false;
+    if (
+      state.hasPaintedOnce &&
+      state.lastPaintAt &&
+      performance.now() - state.lastPaintAt < glyphWorkerAnimationGapMs
+    )
+      return false;
+    if ((state.workerDeferrals || 0) >= glyphWorkerMaxDeferrals) return false;
+    let requests = null;
+    let needed = null;
+    let cost = 0;
+    for (let i = 0; i < paintOps.length; i++) {
+      const op = paintOps[i];
+      const char = op.text;
+      if (char === "\u00A0" || char === "") continue;
+      if (cull && (cull.empty || !opMayBeVisible(op, cull))) continue;
+      const font = op.font;
+      const key = glyphCacheKey(
+        char,
+        font["font-family"],
+        font["font-size"],
+        font["font-weight"],
+        font["font-style"],
+        destScale
+      );
+      if (glyphCache.has(key)) continue;
+      if (glyphWorker.pendingKeys.has(key)) {
+        if (!needed) needed = new Set();
+        needed.add(key);
+        continue;
+      }
+      if (
+        glyphWorker.failedKeys.has(key) ||
+        isEmojiChar(char) ||
+        !glyphWorkerHasFont(font["font-family"])
+      )
+        continue;
+      if (!requests) requests = new Map();
+      if (!requests.has(key)) {
+        cost += glyphRasterCost(font["font-size"], destScale);
+        requests.set(key, {
+          key,
+          char,
+          css: font["font-family"],
+          size: font["font-size"],
+          scale: destScale,
+          weight: font["font-weight"],
+          style: font["font-style"],
+        });
+      }
+    }
+    if (!requests && !needed) return false;
+    if (
+      !needed &&
+      requests.size < glyphWorkerBatchMin &&
+      cost < glyphWorkerCostMin
+    )
+      return false;
+    state.workerDeferrals = (state.workerDeferrals || 0) + 1;
+    if (requests) {
+      if (!needed) needed = new Set();
+      for (const key of requests.keys()) needed.add(key);
+      dispatchGlyphRequests(Array.from(requests.values()));
+    }
+    glyphWorker.waiters.set(target, needed);
+    return true;
+  }
+
+  const maskGlyphStencilCache = new Map();
+  const stencilCacheLimit = 400;
+  const maskScratchCanvasPool = [];
+  const canvasSizeBucket = 32;
+
+  function bucketSize(n) {
+    return Math.max(
+      canvasSizeBucket,
+      Math.ceil(n / canvasSizeBucket) * canvasSizeBucket
+    );
+  }
+
+  const sharedPatternSurface = (() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1;
+    canvas.height = 1;
+    return {
+      canvas,
+      ctx: canvas.getContext("2d"),
+      cacheKey: null,
+      pattern: null,
+      capW: canvas.width,
+      capH: canvas.height,
+    };
+  })();
+
+  function sampleMaskPattern(texture, matrix, w, h) {
+    const surface = sharedPatternSurface;
+    let patternDirty = surface.cacheKey !== texture.cacheKey;
+    if (surface.capW < w || surface.capH < h) {
+      surface.capW = Math.max(surface.capW, bucketSize(w));
+      surface.capH = Math.max(surface.capH, bucketSize(h));
+      surface.canvas.width = surface.capW;
+      surface.canvas.height = surface.capH;
+      patternDirty = true;
+    }
+    if (patternDirty) {
+      surface.pattern = surface.ctx.createPattern(texture.canvas, "repeat");
+      surface.cacheKey = texture.cacheKey;
+    }
+    if (!surface.pattern) return null;
+
+    surface.pattern.setTransform(matrix);
+    surface.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    surface.ctx.globalAlpha = 1;
+    surface.ctx.globalCompositeOperation = "source-over";
+    surface.ctx.clearRect(0, 0, w, h);
+    surface.ctx.fillStyle = surface.pattern;
+    surface.ctx.fillRect(0, 0, w, h);
+
+    return surface.canvas;
+  }
+
+  function getMaskGlyphStencil(shape) {
+    let stencil = maskGlyphStencilCache.get(shape);
+    if (stencil) return stencil;
+    stencil = acquirePooledCanvas(
+      stencilCanvasPool,
+      shape.canvas.width,
+      shape.canvas.height
+    );
+    const sctx = stencil.getContext("2d");
+    sctx.setTransform(1, 0, 0, 1, 0, 0);
+    sctx.globalCompositeOperation = "source-over";
+    sctx.clearRect(0, 0, stencil.width, stencil.height);
+    sctx.fillStyle = "#ffffff";
+    sctx.fillRect(0, 0, stencil.width, stencil.height);
+    sctx.globalCompositeOperation = "destination-in";
+    sctx.drawImage(shape.canvas, 0, 0);
+    if (maskGlyphStencilCache.size >= stencilCacheLimit) {
+      const evictedShape = maskGlyphStencilCache.keys().next().value;
+      releasePooledCanvas(
+        stencilCanvasPool,
+        maskGlyphStencilCache.get(evictedShape)
+      );
+      maskGlyphStencilCache.delete(evictedShape);
+    }
+    maskGlyphStencilCache.set(shape, stencil);
+    return stencil;
+  }
+
+  function acquireMaskScratchCanvas(w, h) {
+    let best = -1;
+    let bestArea = Infinity;
+    for (let i = 0; i < maskScratchCanvasPool.length; i++) {
+      const c = maskScratchCanvasPool[i];
+      if (c.width >= w && c.height >= h) {
+        const area = c.width * c.height;
+        if (area < bestArea) {
+          bestArea = area;
+          best = i;
         }
-        return false;
+      }
+    }
+    let canvas;
+    if (best !== -1) {
+      canvas = maskScratchCanvasPool.splice(best, 1)[0];
+    } else {
+      canvas = maskScratchCanvasPool.length
+        ? maskScratchCanvasPool.pop()
+        : document.createElement("canvas");
+      const cw = Math.max(canvas.width, bucketSize(w));
+      const ch = Math.max(canvas.height, bucketSize(h));
+      if (canvas.width !== cw) canvas.width = cw;
+      if (canvas.height !== ch) canvas.height = ch;
+    }
+    canvas.usedW = w;
+    canvas.usedH = h;
+    return canvas;
+  }
+
+  function releaseMaskScratchCanvas(canvas) {
+    if (maskScratchCanvasPool.length < 64) maskScratchCanvasPool.push(canvas);
+  }
+
+  function drawMaskedGlyph(
+    destCtx,
+    char,
+    fontFamily,
+    size,
+    weight,
+    style,
+    mask,
+    texture,
+    worldDrawX,
+    worldDrawY,
+    spanW,
+    spanH,
+    spanOriginX,
+    spanOriginY,
+    destX,
+    destY,
+    alpha
+  ) {
+    const coverage = clampPercentToUnit(Scratch.Cast.toNumber(mask.coverage));
+    if (coverage <= 0) return;
+
+    const shape = getGlyphShape(char, fontFamily, size, weight, style);
+    const w = shape.canvas.width;
+    const h = shape.canvas.height;
+
+    const zoom = Math.max(
+      0.01,
+      (Scratch.Cast.toNumber(mask.zoom) || 100) / 100
+    );
+    const rotation = Scratch.Cast.toNumber(mask.rotation);
+    const anchorX = (mask.x || 0) * destScale - destX;
+    const anchorY = -(mask.y || 0) * destScale - destY;
+
+    const matrix = new DOMMatrix();
+    matrix.translateSelf(anchorX, anchorY);
+    if (rotation !== 0) matrix.rotateSelf(rotation);
+    matrix.scaleSelf(zoom, zoom);
+
+    const sampled = sampleMaskPattern(texture, matrix, w, h);
+    if (!sampled) return;
+
+    const scratch = acquireMaskScratchCanvas(w, h);
+    const sctx = scratch.getContext("2d");
+    sctx.setTransform(1, 0, 0, 1, 0, 0);
+    sctx.clearRect(0, 0, w, h);
+    sctx.globalAlpha = 1;
+    sctx.globalCompositeOperation = "source-over";
+    sctx.drawImage(sampled, 0, 0, w, h, 0, 0, w, h);
+
+    const stencil = getMaskGlyphStencil(shape);
+    sctx.globalCompositeOperation = "destination-in";
+    sctx.drawImage(stencil, 0, 0);
+    sctx.globalCompositeOperation = "source-over";
+
+    if (coverage < 1) {
+      const seamless = mask.seamless !== false;
+      const localOffsetX = seamless ? worldDrawX - spanOriginX : 0;
+      const localOffsetY = seamless ? worldDrawY - spanOriginY : 0;
+      const effSpanW = seamless && spanW ? spanW : w;
+      const effSpanH = seamless && spanH ? spanH : h;
+      const blurPx = Math.max(0, Scratch.Cast.toNumber(mask.blur)) * destScale;
+      const direction = mask.direction || wipeDirectionBottomUp;
+      const bandHalf = Math.max(0.5, blurPx / 2);
+
+      let revealEdge, axisIsX, growsPositive;
+      if (direction === wipeDirectionLeftRight) {
+        revealEdge = effSpanW * coverage - localOffsetX;
+        axisIsX = true;
+        growsPositive = true;
+      } else if (direction === wipeDirectionRightLeft) {
+        revealEdge = effSpanW - effSpanW * coverage - localOffsetX;
+        axisIsX = true;
+        growsPositive = false;
+      } else if (direction === wipeDirectionUpDown) {
+        revealEdge = effSpanH * coverage - localOffsetY;
+        axisIsX = false;
+        growsPositive = true;
+      } else {
+        revealEdge = effSpanH - effSpanH * coverage - localOffsetY;
+        axisIsX = false;
+        growsPositive = false;
+      }
+
+      const axisSize = axisIsX ? w : h;
+      const gradStart = growsPositive
+        ? revealEdge - bandHalf
+        : revealEdge + bandHalf;
+      const gradEnd = growsPositive
+        ? revealEdge + bandHalf
+        : revealEdge - bandHalf;
+      const bandFrom = Math.min(gradStart, gradEnd);
+      const bandTo = Math.max(gradStart, gradEnd);
+
+      if (bandTo <= 0) {
+        if (growsPositive) {
+          releaseMaskScratchCanvas(scratch);
+          return;
+        }
+      } else if (bandFrom >= axisSize) {
+        if (!growsPositive) {
+          releaseMaskScratchCanvas(scratch);
+          return;
+        }
+      } else {
+        sctx.globalCompositeOperation = "destination-in";
+        const gradient = axisIsX
+          ? sctx.createLinearGradient(gradStart, 0, gradEnd, 0)
+          : sctx.createLinearGradient(0, gradStart, 0, gradEnd);
+        gradient.addColorStop(0, "rgba(255,255,255,1)");
+        gradient.addColorStop(1, "rgba(255,255,255,0)");
+        sctx.fillStyle = gradient;
+        sctx.fillRect(0, 0, w, h);
+        sctx.globalCompositeOperation = "source-over";
+      }
     }
 
-    function getStageMaskTransform(target) {
-        const transform = getDrawableTransform(target);
-        if (!transform) return null;
-        if (!Number.isFinite(transform.x) || !Number.isFinite(transform.y) || !Number.isFinite(transform.direction)) return null;
-        if (!Number.isFinite(transform.scaleX) || !Number.isFinite(transform.scaleY)) return null;
-        if (Math.abs(transform.scaleX) < 1e-9 || Math.abs(transform.scaleY) < 1e-9) return null;
-        return transform;
+    destCtx.save();
+    destCtx.globalAlpha = alpha;
+    destCtx.drawImage(scratch, 0, 0, w, h, destX, destY, w, h);
+    destCtx.restore();
+
+    releaseMaskScratchCanvas(scratch);
+  }
+
+  function tintGlyph(shape, color, emojiMode) {
+    if (shape.isColorGlyph && emojiMode === 2) return shape.canvas;
+    let tintedCanvas = shape.tinted.get(color);
+    if (tintedCanvas) return tintedCanvas;
+
+    tintedCanvas = acquirePooledCanvas(
+      tintedCanvasPool,
+      shape.canvas.width,
+      shape.canvas.height
+    );
+    const tctx = tintedCanvas.getContext("2d");
+    tctx.setTransform(1, 0, 0, 1, 0, 0);
+    tctx.globalCompositeOperation = "source-over";
+    tctx.clearRect(0, 0, tintedCanvas.width, tintedCanvas.height);
+    tctx.fillStyle = color;
+    tctx.fillRect(0, 0, tintedCanvas.width, tintedCanvas.height);
+    tctx.globalCompositeOperation = "destination-in";
+    tctx.drawImage(shape.canvas, 0, 0);
+
+    if (shape.tinted.size >= tintCacheLimit) {
+      const evictedColor = shape.tinted.keys().next().value;
+      releasePooledCanvas(tintedCanvasPool, shape.tinted.get(evictedColor));
+      shape.tinted.delete(evictedColor);
+      if (shape.bitmaps) shape.bitmaps.delete(evictedColor);
+    }
+    shape.tinted.set(color, tintedCanvas);
+    return tintedCanvas;
+  }
+
+  const blurQuantumPx = 0.5;
+  const blurMaxPx = 80;
+
+  function quantizeBlurPx(blurPx) {
+    const clamped = Math.min(blurMaxPx, blurPx);
+    return Math.round(clamped / blurQuantumPx) * blurQuantumPx;
+  }
+
+  function buildGradientCanvasStyle(
+    ctx,
+    gradient,
+    spanW,
+    spanH,
+    localOffsetXPx,
+    localOffsetYPx
+  ) {
+    const colors = gradient.colors;
+    const last = colors.length - 1;
+    const cx = spanW / 2 - localOffsetXPx;
+    const cy = spanH / 2 - localOffsetYPx;
+    const type = gradient.type || gradientTypeLinear;
+
+    if (type === gradientTypeRadial) {
+      const radius = Math.max(1, Math.sqrt(spanW * spanW + spanH * spanH) / 2);
+      const canvasGradient = ctx.createRadialGradient(
+        cx,
+        cy,
+        0,
+        cx,
+        cy,
+        radius
+      );
+      for (let c = 0; c <= last; c++) {
+        canvasGradient.addColorStop(last === 0 ? 0 : c / last, colors[c]);
+      }
+      return canvasGradient;
     }
 
-    function compositeGlyphsAndPush(target, state, paintOps, docW, docH, textWidth, textHeight, textBoxOffsetX, originX, originY, anchorY, cull) {
-        state.maskStageTransform = null;
-        if (cull && cull.empty) {
-            pushCanvasToDrawable(target, getEmptyCullCanvas(), docW, docH, originX, anchorY != null ? anchorY : originY, destScale);
-            return;
-        }
-        const pinnedKeys = new Set();
-        for (let i = 0; i < paintOps.length; i++) {
-            const op = paintOps[i];
-            if (op.text === '\u00A0' || op.text === '') continue;
-            if (cull && !opMayBeVisible(op, cull)) continue;
-            pinnedKeys.add(glyphCacheKey(op.text, op.font['font-family'], op.font['font-size'], op.font['font-weight'], op.font['font-style'], destScale));
-        }
-        pinGlyphKeysForFrame(pinnedKeys);
-        const spriteAnchorY = anchorY != null ? anchorY : originY;
-        let maskStage = null;
-        if (state.mapMasksToStageCoordinates && paintOpsHaveMask(paintOps)) {
-            maskStage = getStageMaskTransform(target);
-            state.maskStageTransform = maskStage;
-            if (!preDrawFlushActive) ensurePreDrawHook();
-        }
-        let canvas;
-        try {
-            canvas = compositeGlyphsToCanvasWebGL2(state, paintOps, docW, docH, textWidth, textHeight, textBoxOffsetX, originX, originY, cull, maskStage, spriteAnchorY);
-        } finally {
-            unpinGlyphKeysForFrame(pinnedKeys);
-        }
-        if (!canvas) {
-            if (!webglUnavailableLogged) {
-                webglUnavailableLogged = true;
-                console.error('[Iris Text] WebGL2 is not available in this environment; text cannot be rendered.');
-            }
-            return;
-        }
-        pushCanvasToDrawable(
-            target, canvas, docW, docH,
-            originX - lastCompositeCrop.x,
-            (anchorY != null ? anchorY : originY) - lastCompositeCrop.y,
-            lastCompositeCrop.scale
+    if (type === gradientTypeConic) {
+      const startAngleRad =
+        ((gradient.angle || 0) * Math.PI) / 180 - Math.PI / 2;
+      const canvasGradient = ctx.createConicGradient(startAngleRad, cx, cy);
+      for (let c = 0; c <= last; c++) {
+        canvasGradient.addColorStop(last === 0 ? 0 : c / last, colors[c]);
+      }
+      return canvasGradient;
+    }
+
+    const angleRad = ((gradient.angle || 0) * Math.PI) / 180;
+    const dx = Math.cos(angleRad);
+    const dy = Math.sin(angleRad);
+    const halfW = spanW / 2;
+    const halfH = spanH / 2;
+    const half = Math.abs(dx) * halfW + Math.abs(dy) * halfH;
+    const x0 = cx - dx * half;
+    const y0 = cy - dy * half;
+    const x1 = cx + dx * half;
+    const y1 = cy + dy * half;
+    const canvasGradient = ctx.createLinearGradient(x0, y0, x1, y1);
+    for (let c = 0; c <= last; c++) {
+      canvasGradient.addColorStop(last === 0 ? 0 : c / last, colors[c]);
+    }
+    return canvasGradient;
+  }
+
+  function tintGlyphGradient(
+    shape,
+    gradient,
+    spanW,
+    spanH,
+    localOffsetXPx,
+    localOffsetYPx
+  ) {
+    const scratchCanvas = acquirePooledCanvas(
+      tintedCanvasPool,
+      shape.canvas.width,
+      shape.canvas.height
+    );
+    const tctx = scratchCanvas.getContext("2d");
+    tctx.setTransform(1, 0, 0, 1, 0, 0);
+    tctx.globalCompositeOperation = "source-over";
+    tctx.clearRect(0, 0, scratchCanvas.width, scratchCanvas.height);
+    tctx.fillStyle = buildGradientCanvasStyle(
+      tctx,
+      gradient,
+      spanW,
+      spanH,
+      localOffsetXPx,
+      localOffsetYPx
+    );
+    tctx.fillRect(0, 0, scratchCanvas.width, scratchCanvas.height);
+    tctx.globalCompositeOperation = "destination-in";
+    tctx.drawImage(shape.canvas, 0, 0);
+    return scratchCanvas;
+  }
+
+  const borderOffsetsCache = new Map();
+
+  function getBorderOffsets(borderSize) {
+    const key = Math.round(borderSize * 4);
+    let offsets = borderOffsetsCache.get(key);
+    if (offsets) return offsets;
+
+    const steps = Math.max(8, Math.ceil((Math.PI * 2 * borderSize) / 1.5));
+    offsets = [];
+    for (let i = 0; i < steps; i++) {
+      const angle = (i / steps) * Math.PI * 2;
+      offsets.push([
+        Math.cos(angle) * borderSize,
+        Math.sin(angle) * borderSize,
+      ]);
+    }
+
+    if (borderOffsetsCache.size >= 64) {
+      const evictedKey = borderOffsetsCache.keys().next().value;
+      borderOffsetsCache.delete(evictedKey);
+    }
+    borderOffsetsCache.set(key, offsets);
+    return offsets;
+  }
+
+  function getGlyphBitmap(char, fontFamily, size, weight, style, color) {
+    const shape = getGlyphShape(char, fontFamily, size, weight, style);
+    let bitmap = shape.bitmaps && shape.bitmaps.get(color);
+    if (bitmap) return bitmap;
+    const canvas = tintGlyph(shape, color);
+    bitmap = {
+      canvas,
+      advance: shape.advance,
+      baselineOriginXEm: shape.baselineOriginXEm,
+      baselineOriginYEm: shape.baselineOriginYEm,
+      fontAscentEm: shape.fontAscentEm,
+      fontDescentEm: shape.fontDescentEm,
+      shape,
+    };
+    if (!shape.bitmaps) shape.bitmaps = new Map();
+    if (shape.bitmaps.size >= tintCacheLimit) {
+      shape.bitmaps.delete(shape.bitmaps.keys().next().value);
+    }
+    shape.bitmaps.set(color, bitmap);
+    return bitmap;
+  }
+
+  const readbackCanvas = document.createElement("canvas");
+  const readbackCtx = readbackCanvas.getContext("2d", {
+    willReadFrequently: true,
+  });
+
+  function getGlyphInkBand(glyph, rowStart, rowEnd) {
+    const w = glyph.canvas.width;
+    const rows = rowEnd - rowStart + 1;
+    if (rows <= 0 || w <= 0) return new Uint8Array(Math.max(0, w));
+    const cacheKey = rowStart + ":" + rowEnd;
+    let bands = glyph.inkBands;
+    if (!bands) {
+      bands = new Map();
+      glyph.inkBands = bands;
+    }
+    let ink = bands.get(cacheKey);
+    if (ink) return ink;
+    if (readbackCanvas.width !== w) readbackCanvas.width = w;
+    if (readbackCanvas.height !== rows) readbackCanvas.height = rows;
+    readbackCtx.setTransform(1, 0, 0, 1, 0, 0);
+    readbackCtx.clearRect(0, 0, w, rows);
+    readbackCtx.drawImage(glyph.canvas, 0, rowStart, w, rows, 0, 0, w, rows);
+    const data = readbackCtx.getImageData(0, 0, w, rows).data;
+    ink = new Uint8Array(w);
+    for (let y = 0; y < rows; y++) {
+      const rowOffset = y * w * 4;
+      for (let x = 0; x < w; x++) {
+        if (data[rowOffset + x * 4 + 3] > 16) ink[x] = 1;
+      }
+    }
+    if (bands.size >= 8) bands.delete(bands.keys().next().value);
+    bands.set(cacheKey, ink);
+    return ink;
+  }
+
+  function invalidateGlyphCacheForFamily(fontFamily) {
+    for (const key of Array.from(glyphCache.keys())) {
+      if (key.indexOf("\u0001" + fontFamily + "\u0001") !== -1)
+        removeGlyphShape(key);
+    }
+    for (const key of glyphWorker.failedKeys) {
+      if (key.indexOf("\u0001" + fontFamily + "\u0001") !== -1)
+        glyphWorker.failedKeys.delete(key);
+    }
+  }
+
+  const maskTextureRasterSize = 512;
+  const maskTextureCache = new Map();
+  const maskTexturePending = new Map();
+
+  function maskCostumeKey(targetName, costume) {
+    return (
+      targetName +
+      "\u0001" +
+      costume.name +
+      "\u0001" +
+      (costume.assetId || costume.skinId || "")
+    );
+  }
+
+  function findCostumeByRef(targetName, costumeName) {
+    for (const target of runtime.targets) {
+      if (target.isOriginal === false) continue;
+      const name = target.isStage ? "Stage" : target.getName();
+      if (name !== targetName) continue;
+      const index = target.getCostumeIndexByName(costumeName);
+      if (index !== -1) return target.getCostumes()[index];
+    }
+    return null;
+  }
+
+  function rasterizeCostumeFromSkin(costume, targetName, smoothing = true) {
+    if (typeof costume.skinId !== "number") return null;
+    const skin = renderer._allSkins && renderer._allSkins[costume.skinId];
+    if (!skin) return null;
+
+    let source = null;
+    if (skin._silhouette && skin._silhouette._lazyData) {
+      source = skin._silhouette._lazyData;
+    } else if (skin._svgImage && skin._svgImageLoaded) {
+      source = skin._svgImage;
+    } else if (skin._image) {
+      source = skin._image;
+    } else if (skin.canvas) {
+      source = skin.canvas;
+    } else if (skin._canvas) {
+      source = skin._canvas;
+    } else if (skin._svgRenderer && skin._svgRenderer._cachedImage) {
+      source = skin._svgRenderer._cachedImage;
+    } else if (skin._svgRenderer && skin._svgRenderer.canvas) {
+      source = skin._svgRenderer.canvas;
+    }
+    if (!source) return null;
+
+    const silhouetteW = skin._silhouette && skin._silhouette._width;
+    const silhouetteH = skin._silhouette && skin._silhouette._height;
+    const nativeW =
+      source.naturalWidth ||
+      source.width ||
+      silhouetteW ||
+      (skin.size && skin.size[0]) ||
+      1;
+    const nativeH =
+      source.naturalHeight ||
+      source.height ||
+      silhouetteH ||
+      (skin.size && skin.size[1]) ||
+      1;
+    if (!nativeW || !nativeH) return null;
+    const aspect = nativeW / nativeH;
+    let canvasW, canvasH;
+    if (aspect >= 1) {
+      canvasW = maskTextureRasterSize;
+      canvasH = Math.max(1, Math.round(maskTextureRasterSize / aspect));
+    } else {
+      canvasH = maskTextureRasterSize;
+      canvasW = Math.max(1, Math.round(maskTextureRasterSize * aspect));
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = canvasW;
+    canvas.height = canvasH;
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingEnabled = smoothing;
+    try {
+      ctx.drawImage(source, 0, 0, canvasW, canvasH);
+    } catch (e) {
+      return null;
+    }
+    return { canvas, width: canvasW, height: canvasH };
+  }
+
+  function padSvgViewBox(svgText) {
+    return svgText.replace(/<svg\b[^>]*>/i, (svgTag) => {
+      const viewBoxMatch = svgTag.match(/(\sviewBox\s*=\s*)(["'])(.*?)\2/i);
+      if (!viewBoxMatch) return svgTag;
+      const viewBox = viewBoxMatch[3]
+        .trim()
+        .split(/[\s,]+/)
+        .map(Number);
+      if (
+        viewBox.length !== 4 ||
+        !viewBox.every(Number.isFinite) ||
+        viewBox[2] <= 0 ||
+        viewBox[3] <= 0
+      )
+        return svgTag;
+      const padding = Math.max(viewBox[2], viewBox[3]) * 0.02;
+      const paddedViewBox = [
+        viewBox[0] - padding,
+        viewBox[1] - padding,
+        viewBox[2] + padding * 2,
+        viewBox[3] + padding * 2,
+      ].join(" ");
+      return svgTag.replace(
+        viewBoxMatch[0],
+        `${viewBoxMatch[1]}${viewBoxMatch[2]}${paddedViewBox}${viewBoxMatch[2]}`
+      );
+    });
+  }
+
+  function rasterizeCostumeToCanvas(costume, targetName, smoothing = true) {
+    return new Promise((resolve) => {
+      const asset = costume.asset;
+      if (!asset) {
+        const fromSkin = rasterizeCostumeFromSkin(
+          costume,
+          targetName,
+          smoothing
         );
-    }
-
-    const loadedDocumentFonts = new Set();
-    const pendingDocumentFonts = new Map();
-    const fontLoadMaxRetries = 8;
-    const fontLoadRetryDelayMs = 150;
-
-    function rerenderVisibleTextTargets(fonts) {
-        for (const candidate of runtime.targets) {
-            const state = candidate.getCustomState(stateKey);
-            if (!state || !state.visible) continue;
-            if (fonts && state.layoutFamilies instanceof Set) {
-                let usesFont = false;
-                for (const font of fonts) {
-                    if (state.layoutFamilies.has(font)) {
-                        usesFont = true;
-                        break;
-                    }
-                }
-                if (!usesFont) continue;
-            }
-            state.shapeKey = null;
-            state.layoutKey = null;
-            state.layout = null;
-            state.paintFingerprint = null;
-            scheduleRender(candidate);
+        resolve(fromSkin);
+        return;
+      }
+      let url;
+      let revoke = false;
+      try {
+        if (costume.dataFormat === "svg") {
+          const svgText = padSvgViewBox(asset.decodeText());
+          url =
+            "data:image/svg+xml;charset=utf8," + encodeURIComponent(svgText);
+        } else {
+          url = asset.encodeDataURI();
         }
+      } catch (e) {
+        const fromSkin = rasterizeCostumeFromSkin(
+          costume,
+          targetName,
+          smoothing
+        );
+        resolve(fromSkin);
+        return;
+      }
+
+      const img = new Image();
+      img.onload = () => {
+        const nativeW = img.naturalWidth || img.width || 1;
+        const nativeH = img.naturalHeight || img.height || 1;
+        const aspect = nativeW / nativeH;
+        let canvasW, canvasH;
+        if (aspect >= 1) {
+          canvasW = maskTextureRasterSize;
+          canvasH = Math.max(1, Math.round(maskTextureRasterSize / aspect));
+        } else {
+          canvasH = maskTextureRasterSize;
+          canvasW = Math.max(1, Math.round(maskTextureRasterSize * aspect));
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = canvasW;
+        canvas.height = canvasH;
+        const ctx = canvas.getContext("2d");
+        ctx.imageSmoothingEnabled = smoothing;
+        ctx.drawImage(img, 0, 0, canvasW, canvasH);
+        if (revoke) URL.revokeObjectURL(url);
+        resolve({
+          canvas,
+          width: canvasW,
+          height: canvasH,
+        });
+      };
+      img.onerror = () => {
+        if (revoke) URL.revokeObjectURL(url);
+        const fromSkin = rasterizeCostumeFromSkin(
+          costume,
+          targetName,
+          smoothing
+        );
+        resolve(fromSkin);
+      };
+      img.src = url;
+    });
+  }
+
+  function getMaskPlacement(costume, targetName) {
+    if (targetName !== "Stage") return null;
+    if (!renderer || !renderer._allSkins || typeof costume.skinId !== "number")
+      return null;
+    const skin = renderer._allSkins[costume.skinId];
+    if (!skin) return null;
+    const size = skin.size;
+    const center = skin.rotationCenter;
+    if (!size || !center) return null;
+    const width = Scratch.Cast.toNumber(size[0]);
+    const height = Scratch.Cast.toNumber(size[1]);
+    const centerX = Scratch.Cast.toNumber(center[0]);
+    const centerY = Scratch.Cast.toNumber(center[1]);
+    if (
+      !(width > 0) ||
+      !(height > 0) ||
+      !Number.isFinite(centerX) ||
+      !Number.isFinite(centerY)
+    )
+      return null;
+    return { width, height, centerX, centerY };
+  }
+
+  function getMaskTexture(targetName, costumeName) {
+    const costume = findCostumeByRef(targetName, costumeName);
+    if (!costume) return null;
+    const key = maskCostumeKey(targetName, costume);
+    const cached = maskTextureCache.get(key);
+    if (cached) {
+      cached.placement = getMaskPlacement(costume, targetName);
+      return cached;
     }
 
-    let rerenderVisibleTextTargetsQueued = false;
-    let rerenderAllFonts = false;
-    const pendingRerenderFonts = new Set();
+    if (!maskTexturePending.has(key)) {
+      const promise = rasterizeCostumeToCanvas(costume, targetName).then(
+        (result) => {
+          maskTexturePending.delete(key);
+          if (result) {
+            result.cacheKey = key;
+            maskTextureCache.set(key, result);
+            repaintAllTargetsUsingMasks();
+          }
+          return result;
+        }
+      );
+      maskTexturePending.set(key, promise);
+    }
+    return null;
+  }
 
-    function requestRerenderVisibleTextTargets(fontId) {
-        if (fontId === undefined) rerenderAllFonts = true;
-        else pendingRerenderFonts.add(fontId);
-        if (rerenderVisibleTextTargetsQueued) return;
-        rerenderVisibleTextTargetsQueued = true;
-        Promise.resolve().then(() => {
-            rerenderVisibleTextTargetsQueued = false;
-            const fonts = rerenderAllFonts ? null : new Set(pendingRerenderFonts);
-            rerenderAllFonts = false;
-            pendingRerenderFonts.clear();
-            rerenderVisibleTextTargets(fonts);
+  function repaintAllTargetsUsingMasks() {
+    for (const candidate of runtime.targets) {
+      const state = candidate.getCustomState(stateKey);
+      if (!state || !state.visible) continue;
+      if (!state.charMasks || !Object.keys(state.charMasks).length) continue;
+      state.paintFingerprint = null;
+      schedulePaint(candidate, state);
+    }
+  }
+
+  function shapingFontStyleKey(style) {
+    return (
+      style.font +
+      "\u0001" +
+      style.size +
+      "\u0001" +
+      (style.bold ? 1 : 0) +
+      "\u0001" +
+      (style.italic ? 1 : 0)
+    );
+  }
+
+  const shapingFontStyleCache = new Map();
+  const shapingFontStyleCacheLimit = 500;
+
+  function shapingFontStyle(style) {
+    const key = shapingFontStyleKey(style);
+    let cached = shapingFontStyleCache.get(key);
+    if (cached) return cached;
+    const fontFamily = cssFontFamily(style.font);
+    const fontWeight = style.bold ? "bold" : "normal";
+    const fontStyle = style.italic ? "italic" : "normal";
+    const styleHash =
+      ((hashString(fontFamily) * 33) ^
+        (hashString(fontWeight) * 33) ^
+        hashString(fontStyle)) |
+      0;
+    cached = {
+      "font-family": fontFamily,
+      "font-size": style.size,
+      "font-weight": fontWeight,
+      "font-style": fontStyle,
+      styleHash: styleHash,
+    };
+    if (shapingFontStyleCache.size >= shapingFontStyleCacheLimit) {
+      shapingFontStyleCache.delete(shapingFontStyleCache.keys().next().value);
+    }
+    shapingFontStyleCache.set(key, cached);
+    return cached;
+  }
+
+  function canvasFontString(fontStyle) {
+    return `${fontStyle["font-style"]} ${fontStyle["font-weight"]} ${fontStyle["font-size"]}px ${fontStyle["font-family"]}`;
+  }
+
+  const imageFontMetricsCache = new Map();
+
+  function imageFontMetrics(fontStyle, scale = 1) {
+    const key =
+      fontStyle.styleHash +
+      "\u0001" +
+      fontStyle["font-size"] +
+      "\u0001" +
+      scale;
+    const cached = imageFontMetricsCache.get(key);
+    if (cached) return cached;
+    glyphMeasureCtx.font = `${fontStyle["font-style"]} ${fontStyle["font-weight"]} ${fontStyle["font-size"] * scale}px ${fontStyle["font-family"]}`;
+    applyCanvasLanguage(glyphMeasureCtx, fontStyle["font-family"]);
+    glyphMeasureCtx.textBaseline = "alphabetic";
+    const metrics = glyphMeasureCtx.measureText("M");
+    const ascent =
+      metrics.fontBoundingBoxAscent ||
+      metrics.actualBoundingBoxAscent ||
+      fontStyle["font-size"] * scale * 0.8;
+    const descent =
+      metrics.fontBoundingBoxDescent ||
+      metrics.actualBoundingBoxDescent ||
+      fontStyle["font-size"] * scale * 0.2;
+    const inkAscent = metrics.actualBoundingBoxAscent || ascent;
+    const inkDescent = metrics.actualBoundingBoxDescent || 0;
+    const result = {
+      ascent: ascent / scale,
+      descent: descent / scale,
+      height: (ascent + descent) / scale,
+      inkCenterOffset: (inkAscent - inkDescent) / (2 * scale),
+    };
+    if (imageFontMetricsCache.size >= 500)
+      imageFontMetricsCache.delete(imageFontMetricsCache.keys().next().value);
+    imageFontMetricsCache.set(key, result);
+    return result;
+  }
+
+  function sameShapingStyle(a, b) {
+    return (
+      a.font === b.font &&
+      a.size === b.size &&
+      a.bold === b.bold &&
+      a.italic === b.italic &&
+      a.color === b.color &&
+      a.underline === b.underline &&
+      a.strike === b.strike
+    );
+  }
+
+  const _hasOwn = Object.prototype.hasOwnProperty;
+
+  function splitShapingRuns(line, startGlobalIndex) {
+    const runs = [];
+    let current = null;
+    let globalIndex = startGlobalIndex;
+
+    for (const rc of line) {
+      if (!current || !sameShapingStyle(current.style, rc)) {
+        current = {
+          chars: [],
+          style: rc,
+          startIndex: globalIndex,
+        };
+        runs.push(current);
+      }
+      current.chars.push(rc);
+      globalIndex += 1;
+    }
+    return runs;
+  }
+
+  const charAdvanceCache = new Map();
+  const charAdvanceCacheLimit = 4000;
+
+  function charAdvanceCacheKey(fontStyle, letterSpacing, prevChar, char) {
+    return (
+      fontStyle.styleHash +
+      "\u0001" +
+      fontStyle["font-size"] +
+      "\u0001" +
+      (letterSpacing || 0) +
+      "\u0001" +
+      (prevChar === undefined ? "" : prevChar) +
+      "\u0001" +
+      char
+    );
+  }
+
+  function brokenNbspSpaceAdvance(measureCtx) {
+    const nbspAdvance = measureCtx.measureText("\u00A0").width;
+    const spaceAdvance =
+      measureCtx.measureText("M M").width - measureCtx.measureText("MM").width;
+    return spaceAdvance > 0 && nbspAdvance < spaceAdvance * 0.5
+      ? spaceAdvance
+      : null;
+  }
+
+  function measureCharsIndividually(measureCtx, run, letterSpacing) {
+    const missing = [];
+    for (let i = 0; i < run.chars.length; i++) {
+      const ch = run.chars[i].char === " " ? "\u00A0" : run.chars[i].char;
+      const prevCh =
+        i > 0
+          ? run.chars[i - 1].char === " "
+            ? "\u00A0"
+            : run.chars[i - 1].char
+          : undefined;
+      const key = charAdvanceCacheKey(run.fontStyle, letterSpacing, prevCh, ch);
+      if (!charAdvanceCache.has(key))
+        missing.push({
+          i,
+          prevCh,
+          ch,
+          key,
         });
     }
 
-    const fontProbeText = 'AaBbGgQqWwZz01@#';
-    const fontProbeControlFamilies = ['serif', 'sans-serif', 'monospace'];
-    let fontProbeCtx = null;
-    let fontProbeControlWidths = null;
-
-    function getFontProbeCtx() {
-        if (fontProbeCtx) return fontProbeCtx;
-        const canvas = document.createElement('canvas');
-        fontProbeCtx = canvas.getContext('2d');
-        return fontProbeCtx;
-    }
-
-    function measureFontProbeWidth(fontFamilyCss) {
-        const ctx = getFontProbeCtx();
-        ctx.font = `16px ${fontFamilyCss}`;
-        return ctx.measureText(fontProbeText).width;
-    }
-
-    function getFontProbeControlWidths() {
-        if (fontProbeControlWidths) return fontProbeControlWidths;
-        fontProbeControlWidths = fontProbeControlFamilies.map(measureFontProbeWidth);
-        return fontProbeControlWidths;
-    }
-
-    function isFontActuallyRendering(fontId) {
-        const rawFamily = `"${fontId}"`;
-        const controlWidths = getFontProbeControlWidths();
-        const testedWidths = fontProbeControlFamilies.map(fallback =>
-            measureFontProbeWidth(`${rawFamily}, ${fallback}`)
-        );
-        for (let i = 0; i < testedWidths.length; i++) {
-            if (Math.abs(testedWidths[i] - controlWidths[i]) > 0.5) return true;
+    if (missing.length) {
+      measureCtx.font = canvasFontString(run.fontStyle);
+      applyCanvasLanguage(measureCtx, run.fontStyle["font-family"]);
+      measureCtx.textBaseline = "alphabetic";
+      const spacing = letterSpacing || 0;
+      const soloWidths = new Map();
+      let nbspReplacementAdvance;
+      for (let m = 0; m < missing.length; m++) {
+        const { prevCh, ch } = missing[m];
+        let advance;
+        if (ch === "\u00A0" && nbspReplacementAdvance === undefined) {
+          nbspReplacementAdvance = brokenNbspSpaceAdvance(measureCtx);
         }
+        if (ch === "\u00A0" && nbspReplacementAdvance !== null) {
+          advance = nbspReplacementAdvance + spacing;
+        } else if (prevCh === undefined) {
+          advance = measureCtx.measureText(ch).width + spacing;
+        } else {
+          let prevWidth = soloWidths.get(prevCh);
+          if (prevWidth === undefined) {
+            prevWidth = measureCtx.measureText(prevCh).width;
+            soloWidths.set(prevCh, prevWidth);
+          }
+          const pairWidth = measureCtx.measureText(prevCh + ch).width;
+          advance = pairWidth - prevWidth + spacing;
+        }
+        if (charAdvanceCache.size >= charAdvanceCacheLimit) {
+          charAdvanceCache.delete(charAdvanceCache.keys().next().value);
+        }
+        charAdvanceCache.set(missing[m].key, advance);
+      }
+    }
+
+    const positions = new Array(run.chars.length);
+    let x = 0;
+    for (let i = 0; i < run.chars.length; i++) {
+      const ch = run.chars[i].char === " " ? "\u00A0" : run.chars[i].char;
+      const prevCh =
+        i > 0
+          ? run.chars[i - 1].char === " "
+            ? "\u00A0"
+            : run.chars[i - 1].char
+          : undefined;
+      const key = charAdvanceCacheKey(run.fontStyle, letterSpacing, prevCh, ch);
+      const advance = charAdvanceCache.get(key);
+      positions[i] = {
+        shapedX: x,
+        advance,
+      };
+      x += advance;
+    }
+    run.positions = positions;
+    run.runWidth = x;
+  }
+
+  function measureShapedRuns(measureCtx, runs, letterSpacing) {
+    for (const run of runs) {
+      run.fontStyle = shapingFontStyle(run.style);
+      run.text = run.chars
+        .map((rc) => (rc.char === " " ? "\u00A0" : rc.char))
+        .join("");
+      measureCharsIndividually(measureCtx, run, letterSpacing);
+      let x = 0;
+      for (let i = 0; i < run.chars.length; i++) {
+        const rc = run.chars[i];
+        const position = run.positions[i];
+        position.shapedX = x;
+        if (rc.image) {
+          const image = requestImageCharacter(rc.image.reference);
+          const metrics = imageFontMetrics(run.fontStyle);
+          position.advance =
+            (image.height ? image.width / image.height : 1) * metrics.height +
+            (letterSpacing || 0);
+        }
+        x += position.advance;
+      }
+      run.runWidth = x;
+    }
+  }
+
+  function computeLineHeights(state, richChars, lines, lineSourceHardLine) {
+    const defaultLineHeight = state.baseStyle.size * state.lineSpacing;
+    const heights = new Array(lines.length).fill(defaultLineHeight);
+    if (state.lineHeightUsesDefaultSize || !lines.length) return heights;
+
+    const lineSizes = new Array(lines.length).fill(0);
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li];
+      let largest = 0;
+      for (let ci = 0; ci < line.length; ci++) {
+        const rc = line[ci];
+        if (rc.image) continue;
+        const size = Number(rc.size);
+        if (size > largest) largest = size;
+      }
+      lineSizes[li] = largest;
+    }
+
+    const markers = richChars.minLineSizes;
+    if (markers && markers.length) {
+      const lineStarts = new Array(lines.length).fill(0);
+      for (let li = 1; li < lines.length; li++) {
+        lineStarts[li] =
+          lineSourceHardLine[li] === lineSourceHardLine[li - 1]
+            ? lineStarts[li - 1] + lines[li - 1].length
+            : 0;
+      }
+      let hardLine = 0;
+      let offset = 0;
+      let markerIndex = 0;
+      let cursor = 0;
+      for (let index = 0; index <= richChars.length; index++) {
+        while (
+          markerIndex < markers.length &&
+          markers[markerIndex].index <= index
+        ) {
+          while (
+            cursor + 1 < lines.length &&
+            (lineSourceHardLine[cursor + 1] < hardLine ||
+              (lineSourceHardLine[cursor + 1] === hardLine &&
+                lineStarts[cursor + 1] <= offset))
+          )
+            cursor++;
+          if (markers[markerIndex].size > lineSizes[cursor])
+            lineSizes[cursor] = markers[markerIndex].size;
+          markerIndex++;
+        }
+        if (index < richChars.length) {
+          if (richChars[index].char === "\n") {
+            hardLine++;
+            offset = 0;
+          } else {
+            offset++;
+          }
+        }
+      }
+    }
+
+    for (let li = 0; li < lines.length; li++) {
+      const size = lineSizes[li] > 0 ? lineSizes[li] : state.baseStyle.size;
+      heights[li] = size * state.lineSpacing;
+    }
+    return heights;
+  }
+
+  const zeroWidthFormatChars = new Set(["\u200B", "\u00AD", "\u2060", "\uFEFF"]);
+
+  const lineBreakWordSegmenter =
+    typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+      ? new Intl.Segmenter(undefined, { granularity: "word" })
+      : null;
+
+  const lineBreakSets = {
+    breakAfter: new Set([
+      0x09, 0xad, 0x58a, 0x5be, 0x964, 0x965, 0xe5a, 0xe5b, 0x1680, 0x2000,
+      0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2008, 0x2009, 0x200a,
+      0x2010, 0x2012, 0x2013, 0x2027, 0x205f, 0x3000, 0x7c,
+    ]),
+    breakBefore: new Set([0xb4, 0x1ffd, 0x2c8, 0x2cc, 0x2df]),
+    glue: new Set([0xa0, 0x202f, 0x2007, 0x2011, 0x180e, 0x34f]),
+    inseparable: new Set([0x2024, 0x2025, 0x2026, 0xfe19]),
+    infix: new Set([
+      0x2c, 0x2e, 0x3a, 0x3b, 0x37e, 0x589, 0x60c, 0x60d, 0x7f8, 0x2044,
+      0xfe10, 0xfe13, 0xfe14,
+    ]),
+    exclamation: new Set([
+      0x21, 0x3f, 0x5c6, 0x61b, 0x61e, 0x61f, 0x6d4, 0x7f9, 0xf0d, 0xff01,
+      0xff1f,
+    ]),
+    nonstarter: new Set([
+      0x17d6, 0x203c, 0x203d, 0x2047, 0x2048, 0x2049, 0x3005, 0x301c, 0x303b,
+      0x303c, 0x309b, 0x309c, 0x309d, 0x309e, 0x30a0, 0x30fb, 0x30fd, 0x30fe,
+      0xfe54, 0xfe55, 0xff1a, 0xff1b, 0xff65, 0xff9e, 0xff9f,
+    ]),
+    closePunctuation: new Set([
+      0x3001, 0x3002, 0xfe11, 0xfe12, 0xfe50, 0xfe52, 0xff0c, 0xff0e, 0xff61,
+      0xff64,
+    ]),
+    postfix: new Set([
+      0x25, 0xa2, 0xb0, 0x60b, 0x66a, 0x2030, 0x2031, 0x2032, 0x2033, 0x2034,
+      0x2035, 0x2036, 0x2037, 0x20a7, 0x2103, 0x2109, 0xfdfc, 0xfe6a, 0xff05,
+      0xffe0,
+    ]),
+    prefix: new Set([0x2b, 0x5c, 0xb1, 0x2116, 0x2212, 0x2213]),
+    openExtra: new Set([0xa1, 0xbf, 0x2e18]),
+  };
+
+  const lineBreakPatterns = {
+    open: /^\p{Ps}/u,
+    close: /^\p{Pe}/u,
+    initialQuote: /^\p{Pi}/u,
+    finalQuote: /^\p{Pf}/u,
+    digit: /^\p{Nd}/u,
+    currency: /^\p{Sc}/u,
+    hebrew: /^(?=\p{L})\p{Script=Hebrew}/u,
+    southEastAsian:
+      /^[\u0E00-\u0EFF\u1000-\u109F\u1780-\u17FF\u1950-\u19DF\u1A20-\u1AAF\uA9E0-\uA9FF\uAA60-\uAADF]/u,
+    pictographic: /^\p{Extended_Pictographic}/u,
+  };
+
+  const lineBreakNumericPairs = new Set([
+    "CL|PO",
+    "CP|PO",
+    "CL|PR",
+    "CP|PR",
+    "NU|PO",
+    "NU|PR",
+    "PO|OP",
+    "PO|NU",
+    "PR|OP",
+    "PR|NU",
+    "HY|NU",
+    "IS|NU",
+    "NU|NU",
+    "SY|NU",
+  ]);
+  const lineBreakFinalQuoteFollowers = new Set([
+    "SP",
+    "GL",
+    "WJ",
+    "CL",
+    "QU",
+    "QI",
+    "QF",
+    "CP",
+    "EX",
+    "IS",
+    "SY",
+    "ZW",
+  ]);
+  const lineBreakQuoteStartContext = new Set([
+    "OP",
+    "QU",
+    "QI",
+    "QF",
+    "GL",
+    "SP",
+    "ZW",
+  ]);
+  const lineBreakClassCache = new Map();
+
+  function isIdeographicCodePoint(cp) {
+    return (
+      (cp >= 0x1100 && cp <= 0x11ff) ||
+      (cp >= 0x2e80 && cp <= 0x2fff) ||
+      (cp >= 0x3040 && cp <= 0x33ff) ||
+      (cp >= 0x3400 && cp <= 0x4dbf) ||
+      (cp >= 0x4e00 && cp <= 0xa4cf) ||
+      (cp >= 0xa960 && cp <= 0xa97f) ||
+      (cp >= 0xac00 && cp <= 0xd7ff) ||
+      (cp >= 0xf900 && cp <= 0xfaff) ||
+      (cp >= 0xfe30 && cp <= 0xfe4f) ||
+      (cp >= 0xff00 && cp <= 0xffef) ||
+      (cp >= 0x1b000 && cp <= 0x1b16f) ||
+      (cp >= 0x20000 && cp <= 0x3fffd)
+    );
+  }
+
+  function computeLineBreakClass(char) {
+    const cp = char.codePointAt(0);
+    if (cp === 0x20) return "SP";
+    if (cp === 0x200b) return "ZW";
+    if (cp === 0x2060 || cp === 0xfeff) return "WJ";
+    if (lineBreakSets.glue.has(cp)) return "GL";
+    if (cp === 0x2d) return "HY";
+    if (lineBreakSets.breakAfter.has(cp)) return "BA";
+    if (cp === 0x2014) return "B2";
+    if (lineBreakSets.breakBefore.has(cp)) return "BB";
+    if (lineBreakSets.inseparable.has(cp)) return "IN";
+    if (lineBreakSets.infix.has(cp)) return "IS";
+    if (cp === 0x2f) return "SY";
+    if (lineBreakSets.exclamation.has(cp)) return "EX";
+    if (cp === 0x29 || cp === 0x5d) return "CP";
+    if (lineBreakSets.nonstarter.has(cp)) return "NS";
+    if (lineBreakSets.closePunctuation.has(cp)) return "CL";
+    if (lineBreakSets.postfix.has(cp)) return "PO";
+    if (lineBreakSets.prefix.has(cp)) return "PR";
+    if (cp === 0x22 || cp === 0x27) return "QU";
+    if (lineBreakSets.openExtra.has(cp) || lineBreakPatterns.open.test(char))
+      return "OP";
+    if (lineBreakPatterns.close.test(char)) return "CL";
+    if (lineBreakPatterns.initialQuote.test(char)) return "QI";
+    if (lineBreakPatterns.finalQuote.test(char)) return "QF";
+    if (cp === 0x66b || cp === 0x66c) return "NU";
+    if (lineBreakPatterns.digit.test(char))
+      return cp >= 0xff10 && cp <= 0xff19 ? "ID" : "NU";
+    if (lineBreakPatterns.currency.test(char)) return "PR";
+    if (lineBreakPatterns.hebrew.test(char)) return "HL";
+    if (lineBreakWordSegmenter && lineBreakPatterns.southEastAsian.test(char))
+      return "SA";
+    if (isIdeographicCodePoint(cp)) return "ID";
+    if (cp >= 0x1f000 && lineBreakPatterns.pictographic.test(char)) return "ID";
+    return "AL";
+  }
+
+  function lineBreakClass(char) {
+    let cached = lineBreakClassCache.get(char);
+    if (cached !== undefined) return cached;
+    cached = computeLineBreakClass(char);
+    if (lineBreakClassCache.size >= 8192) lineBreakClassCache.clear();
+    lineBreakClassCache.set(char, cached);
+    return cached;
+  }
+
+  function isQuoteLineBreakClass(cls) {
+    return cls === "QU" || cls === "QI" || cls === "QF";
+  }
+
+  function markSouthEastAsianRuns(chars, classes) {
+    let marks = null;
+    const count = classes.length;
+    let i = 0;
+    while (i < count) {
+      if (classes[i] !== "SA") {
+        i++;
+        continue;
+      }
+      let end = i;
+      while (end < count && classes[end] === "SA") end++;
+      if (!marks) marks = new Uint8Array(count);
+      const offsets = [];
+      let text = "";
+      for (let k = i; k < end; k++) {
+        offsets.push(text.length);
+        text += chars[k].char;
+      }
+      const boundaries = new Set();
+      for (const segment of lineBreakWordSegmenter.segment(text)) {
+        boundaries.add(segment.index + segment.segment.length);
+      }
+      for (let k = i; k < end; k++) {
+        const stop = k + 1 < end ? offsets[k + 1] : text.length;
+        marks[k] = boundaries.has(stop) ? 2 : 1;
+        classes[k] = "AL";
+      }
+      i = end;
+    }
+    return marks;
+  }
+
+  function breakAllowedAfter(
+    chars,
+    classes,
+    quoteStart,
+    southEastAsian,
+    i,
+    lastNonSpace
+  ) {
+    const before = classes[i];
+    const after = classes[i + 1];
+    const reach = lastNonSpace >= 0 ? classes[lastNonSpace] : "SOT";
+    if (southEastAsian && southEastAsian[i] && southEastAsian[i + 1])
+      return southEastAsian[i] === 2;
+    if (after === "SP" || after === "ZW") return false;
+    if (reach === "ZW") return true;
+    if (before === "WJ" || after === "WJ") return false;
+    if (before === "GL") return false;
+    if (
+      after === "GL" &&
+      before !== "SP" &&
+      before !== "BA" &&
+      before !== "HY"
+    )
+      return false;
+    if (after === "CL" || after === "CP" || after === "EX" || after === "SY")
+      return false;
+    if (reach === "OP") return false;
+    if (reach === "QI" && quoteStart[lastNonSpace]) return false;
+    if (after === "QF") {
+      const next = i + 2 < classes.length ? classes[i + 2] : "EOT";
+      if (next === "EOT" || lineBreakFinalQuoteFollowers.has(next))
         return false;
     }
+    if (before === "SP" && after === "IS" && classes[i + 2] === "NU")
+      return true;
+    if (after === "IS") return false;
+    if ((reach === "CL" || reach === "CP") && after === "NS") return false;
+    if (reach === "B2" && after === "B2") return false;
+    if (before === "SP") return true;
+    if (isQuoteLineBreakClass(before) || isQuoteLineBreakClass(after))
+      return false;
+    if (
+      (before === "HY" || chars[i].char === "\u2010") &&
+      (i === 0 ||
+        classes[i - 1] === "SP" ||
+        classes[i - 1] === "ZW" ||
+        classes[i - 1] === "GL") &&
+      (after === "AL" || after === "HL")
+    )
+      return false;
+    if (after === "BA" || after === "HY" || after === "NS" || before === "BB")
+      return false;
+    if (
+      (before === "HY" || before === "BA") &&
+      i > 0 &&
+      classes[i - 1] === "HL"
+    )
+      return false;
+    if (before === "SY" && after === "HL") return false;
+    if (after === "IN") return false;
+    if ((before === "AL" || before === "HL") && after === "NU") return false;
+    if (before === "NU" && (after === "AL" || after === "HL")) return false;
+    if (before === "PR" && after === "ID") return false;
+    if (before === "ID" && after === "PO") return false;
+    if (
+      (before === "PR" || before === "PO") &&
+      (after === "AL" || after === "HL")
+    )
+      return false;
+    if (
+      (before === "AL" || before === "HL") &&
+      (after === "PR" || after === "PO")
+    )
+      return false;
+    if (lineBreakNumericPairs.has(before + "|" + after)) return false;
+    if ((before === "AL" || before === "HL") && (after === "AL" || after === "HL"))
+      return false;
+    if (before === "IS" && (after === "AL" || after === "HL")) return false;
+    if (
+      (before === "AL" || before === "HL" || before === "NU") &&
+      after === "OP" &&
+      chars[i + 1].char.codePointAt(0) < 0x2e80
+    )
+      return false;
+    if (
+      before === "CP" &&
+      (after === "AL" || after === "HL" || after === "NU") &&
+      chars[i].char.codePointAt(0) < 0x2e80
+    )
+      return false;
+    return true;
+  }
 
-    function ensureDocumentFont(fontId, attempt) {
-        attempt = attempt || 0;
-        if (!document.fonts || loadedDocumentFonts.has(fontId) || pendingDocumentFonts.has(fontId)) return;
-        const fontSpec = `16px ${cssFontFamily(fontId)}`;
-        const loadStart = perfStart();
-        const promise = document.fonts.load(fontSpec, 'M')
-            .catch(() => [])
-            .then(loadedFaces => {
-                perfEnd('font.load', loadStart);
-                for (const face of loadedFaces) knownLoadedFontFaces.add(face);
-                pendingDocumentFonts.delete(fontId);
-                const apiReady = typeof document.fonts.check === 'function' ? document.fonts.check(fontSpec, 'M') : true;
-                const ready = apiReady && isFontActuallyRendering(fontId);
-                if (ready) {
-                    loadedDocumentFonts.add(fontId);
-                    invalidateGlyphCacheForFamily(cssFontFamily(fontId));
-                    charAdvanceCache.clear();
-                    requestRerenderVisibleTextTargets(fontId);
-                    registerWorkerFont(fontId);
-                } else if (attempt < fontLoadMaxRetries) {
-                    setTimeout(() => ensureDocumentFont(fontId, attempt + 1), fontLoadRetryDelayMs);
-                } else {
-                    loadedDocumentFonts.add(fontId);
-                }
-            });
-        pendingDocumentFonts.set(fontId, promise);
+  function lineBreakOpportunities(chars) {
+    const count = chars.length;
+    const result = new Uint8Array(count);
+    if (!count) return result;
+    const classes = new Array(count);
+    for (let i = 0; i < count; i++) {
+      const rc = chars[i];
+      classes[i] = rc.image ? "ID" : lineBreakClass(rc.char);
+    }
+    const southEastAsian = markSouthEastAsianRuns(chars, classes);
+    const quoteStart = new Uint8Array(count);
+    for (let i = 0; i < count; i++) {
+      if (classes[i] !== "QI") continue;
+      if (i === 0 || lineBreakQuoteStartContext.has(classes[i - 1]))
+        quoteStart[i] = 1;
+    }
+    let lastNonSpace = -1;
+    for (let i = 0; i < count - 1; i++) {
+      if (classes[i] !== "SP") lastNonSpace = i;
+      result[i] = breakAllowedAfter(
+        chars,
+        classes,
+        quoteStart,
+        southEastAsian,
+        i,
+        lastNonSpace
+      )
+        ? 1
+        : 0;
+    }
+    result[count - 1] = 1;
+    return result;
+  }
+
+  function measureHyphenAdvance(measureCtx, rc, letterSpacing) {
+    const probe = {
+      char: "-",
+      size: rc.size,
+      font: rc.font,
+      bold: rc.bold,
+      italic: rc.italic,
+    };
+    const run = {
+      chars: [probe],
+      style: probe,
+      fontStyle: shapingFontStyle(probe),
+    };
+    measureCharsIndividually(measureCtx, run, letterSpacing);
+    return run.positions[0].advance * (rc.dimensionScaleX || 1);
+  }
+
+  function wrapHardLine(measureCtx, hardLine, wrapLimit, letterSpacing) {
+    const count = hardLine.length;
+    if (!count || !Number.isFinite(wrapLimit)) {
+      for (let i = 0; i < count; i++) hardLine[i]._hang = false;
+      return [{ chars: hardLine, softWrapped: false }];
     }
 
-    const fontCharsChecked = new Map();
-    const knownLoadedFontFaces = new WeakSet();
+    const opportunities = lineBreakOpportunities(hardLine);
+    const tolerance = 0.001;
+    const result = [];
+    const advanceOf = (rc) => (rc._width || 0) + (rc._trailingCollapse || 0);
 
-    function ensureFontCoverage(richChars) {
-        if (!document.fonts) return;
-        let missing = null;
-        for (let i = 0; i < richChars.length; i++) {
-            const rc = richChars[i];
-            const char = rc.char;
-            if (char === '\n' || char === ' ' || char === '\u00A0') continue;
-            if (!loadedDocumentFonts.has(rc.font)) continue;
-            let seen = fontCharsChecked.get(rc.font);
-            if (!seen) {
-                seen = new Set();
-                fontCharsChecked.set(rc.font, seen);
-            }
-            if (seen.has(char)) continue;
-            seen.add(char);
-            if (!missing) missing = new Map();
-            missing.set(rc.font, (missing.get(rc.font) || '') + char);
+    const emit = (from, to, hyphen) => {
+      const chars = hardLine.slice(from, to);
+      for (let k = 0; k < chars.length; k++) chars[k]._hang = false;
+      if (hyphen > 0 && chars.length) {
+        const last = chars[chars.length - 1];
+        chars[chars.length - 1] = Object.assign({}, last, {
+          char: "-",
+          _width: hyphen,
+          _hang: false,
+        });
+      }
+      const softWrapped = to < count;
+      if (softWrapped) {
+        for (let k = chars.length - 1; k >= 0 && chars[k].char === " "; k--)
+          chars[k]._hang = true;
+      }
+      result.push({ chars, softWrapped });
+    };
+
+    let lineStart = 0;
+    let width = 0;
+    let trailing = 0;
+    let candidates = [];
+    const addCandidate = (index) => {
+      const rc = hardLine[index];
+      candidates.push({
+        index,
+        width: width - trailing,
+        hyphen:
+          rc.char === "\u00AD"
+            ? measureHyphenAdvance(measureCtx, rc, letterSpacing)
+            : 0,
+      });
+    };
+
+    let i = 0;
+    while (i < count) {
+      const rc = hardLine[i];
+      const advance = advanceOf(rc);
+      const hangs = rc.char === " ";
+      if (!hangs && i > lineStart && width + advance > wrapLimit + tolerance) {
+        let chosen = null;
+        while (candidates.length) {
+          const candidate = candidates.pop();
+          if (
+            !candidate.hyphen ||
+            candidate.width + candidate.hyphen <= wrapLimit + tolerance
+          ) {
+            chosen = candidate;
+            break;
+          }
         }
-        if (!missing) return;
-        for (const [fontId, chars] of missing) {
-            document.fonts.load(`16px "${fontId}"`, chars)
-                .catch(() => [])
-                .then(faces => {
-                    let discovered = false;
-                    for (const face of faces) {
-                        if (!knownLoadedFontFaces.has(face)) {
-                            knownLoadedFontFaces.add(face);
-                            discovered = true;
-                        }
-                    }
-                    if (!discovered) return;
-                    invalidateGlyphCacheForFamily(cssFontFamily(fontId));
-                    charAdvanceCache.clear();
-                    requestRerenderVisibleTextTargets(fontId);
-                });
+        const breakAt = chosen ? chosen.index + 1 : i;
+        emit(lineStart, breakAt, chosen ? chosen.hyphen : 0);
+        lineStart = breakAt;
+        width = 0;
+        trailing = 0;
+        candidates = [];
+        for (let k = lineStart; k < i; k++) {
+          const moved = hardLine[k];
+          const movedAdvance = advanceOf(moved);
+          width += movedAdvance;
+          trailing = moved.char === " " ? trailing + movedAdvance : 0;
+          if (opportunities[k]) addCandidate(k);
         }
+        continue;
+      }
+      width += advance;
+      trailing = hangs ? trailing + advance : 0;
+      if (opportunities[i] && i < count - 1) addCandidate(i);
+      i++;
+    }
+    emit(lineStart, count, 0);
+    return result;
+  }
+
+  function hardLineListIndent(state, hardLine) {
+    if (!state.listingPadding) return 0;
+    const start = hardLine
+      .map((rc) => rc.char)
+      .join("")
+      .match(/^\s*(?:\d+[.)]|[-–—'’])\s+/u);
+    return start ? state.baseStyle.size * 0.75 : 0;
+  }
+
+  function measureRichText(measureCtx, richChars, state) {
+    const hardLines = [[]];
+    for (const rc of richChars) {
+      if (rc.char === "\n") {
+        hardLines.push([]);
+      } else {
+        hardLines[hardLines.length - 1].push(rc);
+      }
     }
 
-    function preloadBuiltInFonts() {
-        if (!document.fonts) return;
-        const defaultFont = defaultBaseStyle().font;
-        if (documentHasFontFace(defaultFont)) ensureDocumentFont(defaultFont);
-        const connection = typeof navigator !== 'undefined' ? navigator.connection : null;
-        if (connection && connection.saveData) return;
-        const queue = fontIds.filter(id => id !== defaultFont);
-        const loadNext = () => {
-            while (queue.length) {
-                const id = queue.shift();
-                if (!documentHasFontFace(id)) continue;
-                ensureDocumentFont(id);
-                runWhenIdle(loadNext, 3000);
-                return;
-            }
+    const hardLineRunsCache = [];
+    let globalIndex = 0;
+    for (const line of hardLines) {
+      const runs = splitShapingRuns(line, globalIndex);
+      if (runs.length) measureShapedRuns(measureCtx, runs, state.letterSpacing);
+      for (const run of runs) {
+        for (let i = 0; i < run.chars.length; i++) {
+          run.chars[i]._width = zeroWidthFormatChars.has(run.chars[i].char)
+            ? 0
+            : run.positions[i].advance * (run.chars[i].dimensionScaleX || 1);
+        }
+      }
+      hardLineRunsCache.push(runs);
+      globalIndex += line.length + 1;
+    }
+
+    const lines = [];
+    const lineWidths = [];
+    const lineRuns = [];
+    const charsByTag = new Map();
+
+    let maxWidth = 0;
+    const wrapLimit =
+      state.wordWrap !== false && state.maxWidth && state.maxWidth > 0
+        ? state.maxWidth
+        : Infinity;
+    const wrappedLineSourceHardLine = [];
+    const lineSourceHardLine = [];
+
+    const lineSoftWrapped = [];
+    for (
+      let hardLineIndex = 0;
+      hardLineIndex < hardLines.length;
+      hardLineIndex++
+    ) {
+      const hardLine = hardLines[hardLineIndex];
+      const linesBeforeThisHardLine = lines.length;
+      const wrappedLines = wrapHardLine(
+        measureCtx,
+        hardLine,
+        Math.max(1, wrapLimit - hardLineListIndent(state, hardLine)),
+        state.letterSpacing
+      );
+      for (const wrappedLine of wrappedLines) {
+        let wrappedWidth = 0;
+        for (const rc of wrappedLine.chars) {
+          wrappedWidth += (rc._width || 0) + (rc._trailingCollapse || 0);
+        }
+        lineSourceHardLine[lines.length] = hardLineIndex;
+        lines.push(wrappedLine.chars);
+        lineSoftWrapped.push(wrappedLine.softWrapped);
+        lineWidths.push(wrappedWidth);
+        if (wrappedWidth > maxWidth) maxWidth = wrappedWidth;
+      }
+
+      if (lines.length - linesBeforeThisHardLine === 1) {
+        wrappedLineSourceHardLine[linesBeforeThisHardLine] = hardLineIndex;
+      }
+    }
+
+    const lineListIndents = lines.map((line, lineIndex) =>
+      hardLineListIndent(state, hardLines[lineSourceHardLine[lineIndex]] || [])
+    );
+
+    const arrangementBounds = new Map();
+    for (const rc of richChars) {
+      if (!rc.arrangement || !rc.arrangementOffset) continue;
+      let bounds = arrangementBounds.get(rc.arrangement.id);
+      const halfAdvance = (rc._width || 0) / 2;
+      if (!bounds) {
+        bounds = {
+          minX: rc.arrangementOffset.x - halfAdvance,
+          maxX: rc.arrangementOffset.x + halfAdvance,
         };
+        arrangementBounds.set(rc.arrangement.id, bounds);
+      } else {
+        bounds.minX = Math.min(
+          bounds.minX,
+          rc.arrangementOffset.x - halfAdvance
+        );
+        bounds.maxX = Math.max(
+          bounds.maxX,
+          rc.arrangementOffset.x + halfAdvance
+        );
+      }
+    }
+
+    const lineTextWidths = [];
+    const lineBounds = [];
+    const lineArrangementYBounds = [];
+    const lineHasArrangement = [];
+    maxWidth = 0;
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li];
+      const bounds = { minX: 0, maxX: 0 };
+      const yBounds = { minY: 0, maxY: 0 };
+      const arrangementStarts = new Map();
+      let hasArrangement = false;
+      let flowX = lineListIndents[li];
+      let hangStartX = null;
+      for (const rc of line) {
+        if (!rc.arrangementOffset) continue;
+        hasArrangement = true;
+        yBounds.minY = Math.min(yBounds.minY, rc.arrangementOffset.y);
+        yBounds.maxY = Math.max(yBounds.maxY, rc.arrangementOffset.y);
+      }
+      for (let ci = 0; ci < line.length; ci++) {
+        const rc = line[ci];
+        if (rc.arrangementOffset && rc.arrangement) {
+          let start = arrangementStarts.get(rc.arrangement.id);
+          if (start === undefined) {
+            const arrangementBoundsForLine = arrangementBounds.get(
+              rc.arrangement.id
+            );
+            if (!arrangementBoundsForLine) continue;
+            start = flowX - arrangementBoundsForLine.minX;
+            arrangementStarts.set(rc.arrangement.id, start);
+            flowX +=
+              arrangementBoundsForLine.maxX - arrangementBoundsForLine.minX;
+          }
+          rc._flowCenterX = start + rc.arrangementOffset.x;
+        } else {
+          if (rc._hang && hangStartX === null) hangStartX = flowX;
+          rc._flowCenterX = flowX + (rc._width || 0) / 2;
+          flowX += (rc._width || 0) + (rc._trailingCollapse || 0);
+        }
+      }
+      const visibleEndX = hangStartX === null ? flowX : hangStartX;
+      bounds.maxX = visibleEndX;
+      lineTextWidths.push(visibleEndX);
+      lineBounds.push(bounds);
+      lineArrangementYBounds.push(yBounds);
+      lineHasArrangement.push(hasArrangement);
+      lineWidths[li] = visibleEndX;
+      maxWidth = Math.max(maxWidth, lineWidths[li]);
+    }
+
+    const lineHeights = computeLineHeights(
+      state,
+      richChars,
+      lines,
+      lineSourceHardLine
+    );
+    const lineCenterBases = new Array(lines.length);
+    let lineTop = 0;
+    for (let li = 0; li < lines.length; li++) {
+      lineCenterBases[li] = lineTop + lineHeights[li] / 2;
+      lineTop += lineHeights[li];
+    }
+    const lineVerticalOffsets = new Array(lines.length).fill(0);
+    const lineImageHeightExtras = lines.map((line, li) => {
+      let imageHeight = 0;
+      for (const rc of line) {
+        if (!rc.image) continue;
+        const metrics = imageFontMetrics(shapingFontStyle(rc));
+        imageHeight = Math.max(
+          imageHeight,
+          metrics.height * (rc.dimensionScaleY || 1)
+        );
+      }
+      return Math.max(
+        0,
+        imageHeight + state.baseStyle.size * 0.4 - lineHeights[li]
+      );
+    });
+    if (lineImageHeightExtras.length)
+      lineVerticalOffsets[0] = lineImageHeightExtras[0] / 2;
+    for (let li = 1; li < lines.length; li++) {
+      const previousBounds = lineArrangementYBounds[li - 1];
+      const currentBounds = lineArrangementYBounds[li];
+      const extraSpacing = Math.max(
+        0,
+        currentBounds.maxY - previousBounds.minY
+      );
+      lineVerticalOffsets[li] =
+        lineVerticalOffsets[li - 1] +
+        extraSpacing +
+        (lineImageHeightExtras[li - 1] + lineImageHeightExtras[li]) / 2;
+    }
+    let contentMinY = Infinity;
+    let contentMaxY = -Infinity;
+    for (let li = 0; li < lines.length; li++) {
+      const lineCenterY = lineCenterBases[li] + lineVerticalOffsets[li];
+      const bounds = lineArrangementYBounds[li];
+      const lineHalfHeight = (lineHeights[li] + lineImageHeightExtras[li]) / 2;
+      contentMinY = Math.min(
+        contentMinY,
+        lineCenterY - bounds.maxY - lineHalfHeight
+      );
+      contentMaxY = Math.max(
+        contentMaxY,
+        lineCenterY - bounds.minY + lineHalfHeight
+      );
+    }
+    const totalHeight = lines.length ? contentMaxY - contentMinY : 0;
+    const lineVerticalOriginOffset = lines.length
+      ? totalHeight / 2 - (contentMinY + contentMaxY) / 2
+      : 0;
+
+    globalIndex = 0;
+    let hardLineIndex = 0;
+    let charsProcessed = 0;
+
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li];
+      const sourceHardLine = wrappedLineSourceHardLine[li];
+      const runs =
+        sourceHardLine !== undefined
+          ? hardLineRunsCache[sourceHardLine]
+          : splitShapingRuns(line, globalIndex);
+
+      let runStartX = lineListIndents[li];
+      for (const run of runs) {
+        run.fontStyle = shapingFontStyle(run.style);
+        run.runStartX = runStartX;
+        run.positions = [];
+        let charX = 0;
+        for (let i = 0; i < run.chars.length; i++) {
+          const rc = run.chars[i];
+          const w = rc._width;
+          run.positions.push({
+            shapedX: charX,
+            advance: w,
+          });
+          addTagIndex(charsByTag, run.startIndex + i, rc.tags);
+          const cursorAdvance = rc._trailingCollapse
+            ? w + rc._trailingCollapse
+            : w;
+          charX += cursorAdvance;
+          runStartX += cursorAdvance;
+        }
+        run.runWidth = runStartX - run.runStartX;
+      }
+
+      lineRuns.push(runs);
+      globalIndex += line.length;
+      charsProcessed += line.length;
+
+      if (charsProcessed >= hardLines[hardLineIndex].length) {
+        globalIndex++;
+        charsProcessed = 0;
+        hardLineIndex++;
+      }
+    }
+
+    let maxShadowExtent = 0;
+    for (const rc of richChars) {
+      const charShadow = rc.shadow;
+      if (!charShadow) continue;
+      const extentX =
+        Scratch.Cast.toNumber(charShadow.blur) * 3 +
+        Math.abs(Scratch.Cast.toNumber(charShadow.offsetX));
+      const extentY =
+        Scratch.Cast.toNumber(charShadow.blur) * 3 +
+        Math.abs(Scratch.Cast.toNumber(charShadow.offsetY));
+      if (extentX > maxShadowExtent) maxShadowExtent = extentX;
+      if (extentY > maxShadowExtent) maxShadowExtent = extentY;
+    }
+
+    let maxBorderExtent = 0;
+    for (const rc of richChars) {
+      const charBorder = rc.border;
+      if (!charBorder) continue;
+      const size = Scratch.Cast.toNumber(charBorder.size);
+      if (size > maxBorderExtent) maxBorderExtent = size;
+    }
+
+    let maxBlurExtent = 0;
+    for (const rc of richChars) {
+      const extent =
+        (Scratch.Cast.toNumber(rc.blur) / 100) * (rc.size || base.size) * 2.5;
+      if (extent > maxBlurExtent) maxBlurExtent = extent;
+    }
+
+    let arrangementExtentX = 0;
+    let arrangementExtentY = 0;
+    for (const rc of richChars) {
+      if (!rc.arrangementOffset) continue;
+      arrangementExtentX = Math.max(
+        arrangementExtentX,
+        Math.abs(rc.arrangementOffset.x)
+      );
+      arrangementExtentY = Math.max(
+        arrangementExtentY,
+        Math.abs(rc.arrangementOffset.y)
+      );
+    }
+
+    return {
+      lines,
+      lineWidths,
+      lineTextWidths,
+      lineBounds,
+      lineHasArrangement,
+      lineVerticalOffsets,
+      lineHeights,
+      lineCenterBases,
+      lineSoftWrapped,
+      lineVerticalOriginOffset,
+      totalHeight,
+      maxWidth,
+      lineRuns,
+      charsByTag,
+      maxShadowExtent,
+      maxBorderExtent,
+      maxBlurExtent,
+      dimensions: richChars.dimensions,
+      arrangementExtentX,
+      arrangementExtentY,
+      hasArrangement:
+        arrangementExtentX > 0 ||
+        arrangementExtentY > 0 ||
+        richChars.some((rc) => !!rc.arrangementOffset),
+    };
+  }
+
+  function getLineAlignmentShift(align, effectiveWidth, bounds) {
+    if (align === "left" || align === "justify")
+      return -effectiveWidth / 2 - bounds.minX;
+    if (align === "right") return effectiveWidth / 2 - bounds.maxX;
+    return -(bounds.minX + bounds.maxX) / 2;
+  }
+
+  function clearTypingBox(state) {
+    state.typingFullRaw = null;
+    state.typingBoxKey = null;
+    state.typingBoxWidth = 0;
+    state.typingBoxHeight = 0;
+    state.typingBoxLineWidths = null;
+    state.typingBoxGradientSpans = null;
+  }
+
+  function shapeKeyForText(state, rawText) {
+    const prev = state.rawText;
+    state.rawText = rawText;
+    const key = getShapeKey(state);
+    state.rawText = prev;
+    return key;
+  }
+
+  function getGlyphShapeForFontStyle(char, fontStyleObj) {
+    const imageInfo = imageCharacterTokens.get(char);
+    if (imageInfo) {
+      const image = requestImageCharacter(imageInfo.reference);
+      const scale = Math.max(1, destScale);
+      const key = fontStyleObj["font-size"] + "\u0001" + scale;
+      const cached = image.shapes.get(key);
+      if (cached) return cached;
+      const metrics = imageFontMetrics(fontStyleObj, scale);
+      const height = Math.max(1, Math.round(metrics.height * scale));
+      const width = Math.max(
+        1,
+        Math.round(height * (image.height ? image.width / image.height : 1))
+      );
+      const canvas =
+        typeof OffscreenCanvas === "function"
+          ? new OffscreenCanvas(width, height)
+          : document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      ctx.imageSmoothingEnabled = globalImageSmoothing;
+      if (image.canvas) ctx.drawImage(image.canvas, 0, 0, width, height);
+      const shape = {
+        canvas,
+        tinted: new Map(),
+        shadows: new Map(),
+        blurred: new Map(),
+        advance: width / scale,
+        baselineOriginXEm: 0,
+        baselineOriginYEm:
+          height / (2 * scale) + (metrics.ascent - metrics.descent) / 2,
+        fontAscentEm: metrics.ascent,
+        fontDescentEm: metrics.descent,
+        isColorGlyph: true,
+        isImage: true,
+        bytes: width * height * 4,
+      };
+      image.shapes.set(key, shape);
+      return shape;
+    }
+    return getGlyphShape(
+      char,
+      fontStyleObj["font-family"],
+      fontStyleObj["font-size"],
+      fontStyleObj["font-weight"],
+      fontStyleObj["font-style"]
+    );
+  }
+
+  function computeFinalGradientSpans(state, measured) {
+    const spans = new Map();
+    if (!measured.lines.length) return spans;
+
+    const totalHeight = measured.totalHeight;
+    const textStartY = -totalHeight / 2;
+    const effectiveWidth = Math.max(
+      state.maxWidth && state.maxWidth > 0 ? state.maxWidth : measured.maxWidth,
+      measured.maxWidth
+    );
+
+    let groupOccurrenceIndex = null;
+    let groupChars = null;
+    let box = emptyAABB();
+
+    const flushGroup = () => {
+      if (!groupChars || !groupChars.length) return;
+      if (aabbIsFinite(box)) {
+        const spanW = Math.max(1, box.maxX - box.minX);
+        const spanH = Math.max(1, box.maxY - box.minY);
+        for (const gc of groupChars) {
+          spans.set(gc.charIndex, {
+            spanW,
+            spanH,
+            localOffsetXPx: gc.px - box.minX,
+            localOffsetYPx: gc.py - box.minY,
+          });
+        }
+      }
+      groupOccurrenceIndex = null;
+      groupChars = null;
+      box = emptyAABB();
+    };
+
+    for (let li = 0; li < measured.lines.length; li++) {
+      const runs = measured.lineRuns[li];
+      const textLineW = measured.lineTextWidths[li];
+      const lineBounds = measured.lineBounds[li];
+      const bounds = {
+        minX: lineBounds.minX,
+        maxX: Math.max(lineBounds.maxX, textLineW),
+      };
+      const lineShift = getLineAlignmentShift(
+        state.align,
+        effectiveWidth,
+        bounds
+      );
+      const lineHasArrangement = measured.lineHasArrangement[li];
+      const lineX = lineShift;
+
+      const baseCenterY =
+        textStartY +
+        measured.lineVerticalOriginOffset +
+        measured.lineCenterBases[li] +
+        measured.lineVerticalOffsets[li];
+
+      for (const run of runs) {
+        const runOriginX = lineX + run.runStartX;
+
+        for (let i = 0; i < run.chars.length; i++) {
+          const rc = run.chars[i];
+          const pos = run.positions[i];
+          const occurrenceIndex = rc.gradient ? rc.gradientOccurrenceIndex : -1;
+
+          if (occurrenceIndex == null || occurrenceIndex < 0) {
+            flushGroup();
+            continue;
+          }
+
+          if (groupOccurrenceIndex !== occurrenceIndex) {
+            flushGroup();
+            groupOccurrenceIndex = occurrenceIndex;
+            groupChars = [];
+          }
+
+          const ch = rc.char === " " ? "\u00A0" : rc.char;
+          const charIndex = run.startIndex + i;
+          if (ch === "\u00A0" || ch === "") {
+            groupChars.push({ charIndex, px: 0, py: 0 });
+            continue;
+          }
+
+          const shape = getGlyphShapeForFontStyle(ch, run.fontStyle);
+          if (!shape) continue;
+
+          const charCenterX = lineHasArrangement
+            ? lineShift + rc._flowCenterX
+            : runOriginX + pos.shapedX + pos.advance / 2;
+          const charCenterY =
+            baseCenterY - (rc.arrangementOffset ? rc.arrangementOffset.y : 0);
+          const advanceCenterXEm = shape.baselineOriginXEm + shape.advance / 2;
+          const baselineYFromLineCenter =
+            (shape.fontAscentEm - shape.fontDescentEm) / 2;
+          const dimensionScaleX = rc.dimensionScaleX || 1;
+          const dimensionScaleY = rc.dimensionScaleY || 1;
+          const drawXEm = charCenterX - advanceCenterXEm * dimensionScaleX;
+          const drawYEm =
+            charCenterY +
+            baselineYFromLineCenter -
+            shape.baselineOriginYEm * dimensionScaleY;
+          const px = Math.round(drawXEm * destScale);
+          const py = Math.round(drawYEm * destScale);
+          const w = shape.canvas.width;
+          const h = shape.canvas.height;
+          const scaledMinX = px;
+          const scaledMaxX = px + w * dimensionScaleX;
+          const padYPx =
+            (shape.baselineOriginYEm - shape.fontAscentEm) * destScale;
+          const inkTop = py + padYPx * dimensionScaleY;
+          const inkBottom = py + (h - padYPx) * dimensionScaleY;
+
+          groupChars.push({ charIndex, px, py });
+          expandAABBToPoint(box, scaledMinX, inkTop);
+          expandAABBToPoint(box, scaledMaxX, inkBottom);
+        }
+      }
+    }
+    flushGroup();
+
+    return spans;
+  }
+
+  function ensureTypingBox(state) {
+    if (!state.typingFullRaw) return;
+    const key = shapeKeyForText(state, state.typingFullRaw);
+    if (state.typingBoxKey === key) return;
+    const richChars = parseRichText(state.typingFullRaw, state.baseStyle);
+    applyCharacterStyleOverrides(richChars, state.charStyleOverrides);
+    const measured = measureRichText(glyphMeasureCtx, richChars, state);
+    state.typingBoxKey = key;
+    state.typingBoxWidth = measured.maxWidth;
+    state.typingBoxHeight = measured.totalHeight;
+    state.typingBoxLineWidths = measured.lineWidths;
+    state.typingBoxGradientSpans = computeFinalGradientSpans(state, measured);
+  }
+
+  function getExactTextDimensions(state) {
+    const richChars = parseRichText(state.rawText, state.baseStyle);
+    applyCharacterStyleOverrides(richChars, state.charStyleOverrides);
+    const measured = measureRichText(glyphMeasureCtx, richChars, state);
+    let width = measured.maxWidth;
+    let height = measured.totalHeight;
+
+    ensureTypingBox(state);
+    if (state.typingBoxWidth > width) width = state.typingBoxWidth;
+    if (state.typingBoxHeight > height) height = state.typingBoxHeight;
+
+    if (state.wordWrap !== false && state.maxWidth && state.maxWidth > 0)
+      width = Math.min(width, state.maxWidth);
+    if (state.maxHeight && state.maxHeight > 0)
+      height = Math.min(height, state.maxHeight);
+    return {
+      width,
+      height,
+    };
+  }
+
+  function getExactTextDimensionsForTarget(target) {
+    const state = getState(target);
+    return getExactTextDimensions(state);
+  }
+
+  function fingerprintPaintOps(paintOps, docW, docH, align, dimensions) {
+    let hash = (docW * 2654435761) ^ (docH * 40503);
+    hash = (hash * 33) ^ hashString(align);
+    if (dimensions) {
+      hash = (hash * 33) ^ ((dimensions.width * 1000) | 0);
+      hash = (hash * 33) ^ ((dimensions.height * 1000) | 0);
+    }
+    hash = (hash * 33) ^ paintOps.length;
+    for (let i = 0; i < paintOps.length; i++) {
+      const op = paintOps[i];
+      hash = (hash * 33) ^ hashString(op.text);
+      hash = (hash * 33) ^ Math.round(op.x * destScale * 4);
+      hash = (hash * 33) ^ Math.round(op.y * destScale * 4);
+      hash = (hash * 33) ^ ((op.rotation * 100) | 0);
+      hash = (hash * 33) ^ ((op.opacity * 1000) | 0);
+      hash = (hash * 33) ^ ((op.scale * 1000) | 0);
+      hash = (hash * 33) ^ hashString(op.color);
+      hash = (hash * 33) ^ op.font.styleHash;
+      hash = (hash * 33) ^ ((op.font["font-size"] * 100) | 0);
+      hash = (hash * 33) ^ ((op.letterSpacing * 100) | 0);
+      hash = (hash * 33) ^ (op.underline ? 1 : 0);
+      hash = (hash * 33) ^ (op.strike ? 1 : 0);
+      hash = (hash * 33) ^ ((op.blur * 100) | 0);
+      hash = (hash * 33) ^ ((op.layer * 100) | 0);
+      hash = (hash * 33) ^ (op.fx ? op.fx.hash : 0x7e7e);
+      hash = fingerprintMaskInto(hash, op.mask);
+      hash = fingerprintGradientInto(hash, op.gradient);
+      hash = fingerprintShadowInto(hash, op.shadow);
+      hash = fingerprintBorderInto(hash, op.border);
+    }
+    return hash | 0;
+  }
+
+  function fingerprintBorderInto(hash, border) {
+    if (border) {
+      hash = (hash * 33) ^ hashString(border.color);
+      hash = (hash * 33) ^ ((border.opacity * 100) | 0);
+      hash = (hash * 33) ^ ((border.size * 100) | 0);
+    } else {
+      hash = (hash * 33) ^ 0x3c3c;
+    }
+    return hash;
+  }
+
+  function fingerprintShadowInto(hash, shadow) {
+    if (shadow) {
+      hash = (hash * 33) ^ hashString(shadow.color);
+      hash = (hash * 33) ^ ((shadow.opacity * 100) | 0);
+      hash = (hash * 33) ^ ((shadow.blur * 100) | 0);
+      hash = (hash * 33) ^ ((shadow.offsetX * 100) | 0);
+      hash = (hash * 33) ^ ((shadow.offsetY * 100) | 0);
+    } else {
+      hash = (hash * 33) ^ 0x5a5a;
+    }
+    return hash;
+  }
+
+  function fingerprintGradientInto(hash, gradient) {
+    if (gradient) {
+      hash = (hash * 33) ^ ((gradient.angle * 100) | 0);
+      hash = (hash * 33) ^ hashString(gradient.type || gradientTypeLinear);
+      for (let c = 0; c < gradient.colors.length; c++) {
+        hash = (hash * 33) ^ hashString(gradient.colors[c]);
+      }
+    } else {
+      hash = (hash * 33) ^ 0xa5a5;
+    }
+    return hash;
+  }
+
+  function fingerprintMaskOps(paintOps, docW, docH) {
+    let hash = (docW * 2654435761) ^ (docH * 40503);
+    hash = (hash * 33) ^ paintOps.length;
+    for (let i = 0; i < paintOps.length; i++) {
+      hash = (hash * 33) ^ i;
+      hash = fingerprintMaskInto(hash, paintOps[i].mask);
+    }
+    return hash | 0;
+  }
+
+  function fingerprintMaskInto(hash, mask) {
+    if (mask) {
+      hash = (hash * 33) ^ hashString(mask.targetName);
+      hash = (hash * 33) ^ hashString(mask.costumeName);
+      hash = (hash * 33) ^ ((mask.coverage * 100) | 0);
+      hash =
+        (hash * 33) ^ (((mask.opacity != null ? mask.opacity : 100) * 100) | 0);
+      hash = (hash * 33) ^ ((mask.blur * 100) | 0);
+      hash = (hash * 33) ^ ((mask.x * 100) | 0);
+      hash = (hash * 33) ^ ((mask.y * 100) | 0);
+      hash = (hash * 33) ^ (((mask.zoom != null ? mask.zoom : 100) * 100) | 0);
+      hash =
+        (hash * 33) ^ (((mask.rotation != null ? mask.rotation : 0) * 100) | 0);
+      hash = (hash * 33) ^ (mask.seamless === false ? 0 : 1);
+    } else {
+      hash = (hash * 33) ^ 0x5a5a;
+    }
+    return hash;
+  }
+
+  function hashString(str) {
+    if (!str) return 0;
+    let h = 0;
+    for (let i = 0; i < str.length; i++) {
+      h = ((h << 5) - h + str.charCodeAt(i)) | 0;
+    }
+    return h;
+  }
+
+  const pendingRenderTargets = new Set();
+
+  const charAnimations = new Map();
+  const charAnimationsByTarget = new Map();
+  let animationTickerInstalled = false;
+  let charAnimTokenSeq = 1;
+  let charAnimationsPausedAt = null;
+
+  function addCharAnimation(targetId, key, anim) {
+    if (charAnimationsPausedAt !== null)
+      anim.startTime = charAnimationsPausedAt;
+    charAnimations.set(key, anim);
+    let set = charAnimationsByTarget.get(targetId);
+    if (!set) {
+      set = new Set();
+      charAnimationsByTarget.set(targetId, set);
+    }
+    set.add(key);
+  }
+
+  function deleteCharAnimation(targetId, key) {
+    if (!charAnimations.delete(key)) return false;
+    const set = charAnimationsByTarget.get(targetId);
+    if (set) {
+      set.delete(key);
+      if (!set.size) charAnimationsByTarget.delete(targetId);
+    }
+    if (!charAnimations.size) releaseAnimationTicker();
+    return true;
+  }
+
+  function clearCharAnimationsForTarget(targetId) {
+    const set = charAnimationsByTarget.get(targetId);
+    if (!set || !set.size) return;
+    for (const key of set) charAnimations.delete(key);
+    charAnimationsByTarget.delete(targetId);
+    if (!charAnimations.size) releaseAnimationTicker();
+  }
+
+  function clearCharAnimationsForTargetIndex(targetId, idx) {
+    const set = charAnimationsByTarget.get(targetId);
+    if (!set || !set.size) return;
+    const prefix = targetId + "\u0001" + idx + "\u0001";
+    for (const key of Array.from(set)) {
+      if (key.startsWith(prefix)) {
+        charAnimations.delete(key);
+        set.delete(key);
+      }
+    }
+    if (!set.size) charAnimationsByTarget.delete(targetId);
+    if (!charAnimations.size) releaseAnimationTicker();
+  }
+
+  function nowMs() {
+    return typeof performance !== "undefined" && performance.now
+      ? performance.now()
+      : Date.now();
+  }
+
+  const linear = (x) => x;
+  const sine = (x, dir) => {
+    switch (dir) {
+      case "in":
+        return 1 - Math.cos((x * Math.PI) / 2);
+      case "out":
+        return Math.sin((x * Math.PI) / 2);
+      case "in out":
+        return -(Math.cos(Math.PI * x) - 1) / 2;
+      default:
+        return 0;
+    }
+  };
+  const quad = (x, dir) => {
+    switch (dir) {
+      case "in":
+        return x * x;
+      case "out":
+        return 1 - (1 - x) * (1 - x);
+      case "in out":
+        return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
+      default:
+        return 0;
+    }
+  };
+  const cubic = (x, dir) => {
+    switch (dir) {
+      case "in":
+        return x * x * x;
+      case "out":
+        return 1 - Math.pow(1 - x, 3);
+      case "in out":
+        return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+      default:
+        return 0;
+    }
+  };
+  const quart = (x, dir) => {
+    switch (dir) {
+      case "in":
+        return x * x * x * x;
+      case "out":
+        return 1 - Math.pow(1 - x, 4);
+      case "in out":
+        return x < 0.5 ? 8 * x * x * x * x : 1 - Math.pow(-2 * x + 2, 4) / 2;
+      default:
+        return 0;
+    }
+  };
+  const quint = (x, dir) => {
+    switch (dir) {
+      case "in":
+        return x * x * x * x * x;
+      case "out":
+        return 1 - Math.pow(1 - x, 5);
+      case "in out":
+        return x < 0.5
+          ? 16 * x * x * x * x * x
+          : 1 - Math.pow(-2 * x + 2, 5) / 2;
+      default:
+        return 0;
+    }
+  };
+  const expo = (x, dir) => {
+    switch (dir) {
+      case "in":
+        return x === 0 ? 0 : Math.pow(2, 10 * x - 10);
+      case "out":
+        return x === 1 ? 1 : 1 - Math.pow(2, -10 * x);
+      case "in out":
+        return x === 0
+          ? 0
+          : x === 1
+            ? 1
+            : x < 0.5
+              ? Math.pow(2, 20 * x - 10) / 2
+              : (2 - Math.pow(2, -20 * x + 10)) / 2;
+      default:
+        return 0;
+    }
+  };
+  const circ = (x, dir) => {
+    switch (dir) {
+      case "in":
+        return 1 - Math.sqrt(1 - Math.pow(x, 2));
+      case "out":
+        return Math.sqrt(1 - Math.pow(x - 1, 2));
+      case "in out":
+        return x < 0.5
+          ? (1 - Math.sqrt(1 - Math.pow(2 * x, 2))) / 2
+          : (Math.sqrt(1 - Math.pow(-2 * x + 2, 2)) + 1) / 2;
+      default:
+        return 0;
+    }
+  };
+  const back = (x, dir) => {
+    const c1 = 1.70158;
+    const c2 = c1 * 1.525;
+    const c3 = c1 + 1;
+    switch (dir) {
+      case "in":
+        return c3 * x * x * x - c1 * x * x;
+      case "out":
+        return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+      case "in out":
+        return x < 0.5
+          ? (Math.pow(2 * x, 2) * ((c2 + 1) * 2 * x - c2)) / 2
+          : (Math.pow(2 * x - 2, 2) * ((c2 + 1) * (x * 2 - 2) + c2) + 2) / 2;
+      default:
+        return 0;
+    }
+  };
+  const elastic = (x, dir) => {
+    const c4 = (2 * Math.PI) / 3;
+    const c5 = (2 * Math.PI) / 4.5;
+    switch (dir) {
+      case "in":
+        return x === 0
+          ? 0
+          : x === 1
+            ? 1
+            : -Math.pow(2, 10 * x - 10) * Math.sin((x * 10 - 10.75) * c4);
+      case "out":
+        return x === 0
+          ? 0
+          : x === 1
+            ? 1
+            : Math.pow(2, -10 * x) * Math.sin((x * 10 - 0.75) * c4) + 1;
+      case "in out":
+        return x === 0
+          ? 0
+          : x === 1
+            ? 1
+            : x < 0.5
+              ? -(Math.pow(2, 20 * x - 10) * Math.sin((20 * x - 11.125) * c5)) /
+                2
+              : (Math.pow(2, -20 * x + 10) * Math.sin((20 * x - 11.125) * c5)) /
+                  2 +
+                1;
+      default:
+        return 0;
+    }
+  };
+  const bounce = (x, dir) => {
+    switch (dir) {
+      case "in":
+        return 1 - bounce(1 - x, "out");
+      case "out": {
+        const n1 = 7.5625,
+          d1 = 2.75;
+        if (x < 1 / d1) return n1 * x * x;
+        else if (x < 2 / d1) return n1 * (x -= 1.5 / d1) * x + 0.75;
+        else if (x < 2.5 / d1) return n1 * (x -= 2.25 / d1) * x + 0.9375;
+        return n1 * (x -= 2.625 / d1) * x + 0.984375;
+      }
+      case "in out":
+        return x < 0.5
+          ? (1 - bounce(1 - 2 * x, "out")) / 2
+          : (1 + bounce(2 * x - 1, "out")) / 2;
+      default:
+        return 0;
+    }
+  };
+  const EasingMethods = {
+    linear,
+    sine,
+    quad,
+    cubic,
+    quart,
+    quint,
+    expo,
+    circ,
+    back,
+    elastic,
+    bounce,
+  };
+
+  function applyEasing(name, dir, x) {
+    const fn = EasingMethods[name] || linear;
+    if (fn === linear) return linear(x);
+    let normalizedDir = dir;
+    if (dir !== "in" && dir !== "out" && dir !== "in out") {
+      const d = Scratch.Cast.toString(dir || "out")
+        .toLowerCase()
+        .trim();
+      normalizedDir = d === "in" || d === "out" || d === "in out" ? d : "out";
+    }
+    const res = fn(x, normalizedDir);
+    return Number.isFinite(res) ? res : x;
+  }
+
+  let animationFrameId = null;
+
+  function ensureAnimationTicker() {
+    if (
+      animationFrameId !== null ||
+      !charAnimations.size ||
+      charAnimationsPausedAt !== null
+    )
+      return;
+    animationFrameId = requestAnimationFrame(stepCharAnimations);
+  }
+
+  function releaseAnimationTicker() {
+    if (animationFrameId !== null) {
+      cancelAnimationFrame(animationFrameId);
+      animationFrameId = null;
+    }
+  }
+
+  let lastDrawAt = 0;
+  const drawActiveWindowMs = 250;
+
+  function drawsAreActive() {
+    return (
+      preDrawFlushActive && performance.now() - lastDrawAt < drawActiveWindowMs
+    );
+  }
+
+  function stepCharAnimations() {
+    animationFrameId = null;
+    if (!charAnimations.size || charAnimationsPausedAt !== null) return;
+    if (!drawsAreActive()) computeCharAnimationsFrame(true);
+    if (charAnimations.size && animationFrameId === null) {
+      animationFrameId = requestAnimationFrame(stepCharAnimations);
+    }
+  }
+
+  function computeCharAnimationsFrame(flushNow) {
+    if (!charAnimations.size || charAnimationsPausedAt !== null) return;
+    const t = nowMs();
+    const dirtyStates = new Map();
+    const finishedTargets = [];
+    for (const [key, anim] of charAnimations) {
+      const target = anim.target;
+      let state = dirtyStates.get(target);
+      if (!state) {
+        state = getState(target);
+        dirtyStates.set(target, state);
+      }
+      const o = getCharOverride(state, anim.index);
+      const elapsed = t - anim.startTime;
+      const rawProgress =
+        anim.duration > 0 ? Math.min(1, elapsed / anim.duration) : 1;
+      const progress = applyEasing(anim.easing, anim.direction, rawProgress);
+      o[anim.property] = anim.from + (anim.to - anim.from) * progress;
+      state.animationDirtyIndices.add(anim.index);
+      if (rawProgress >= 1) {
+        o[anim.property] = anim.to;
+        deleteCharAnimation(target.id, key);
+        finishedTargets.push(target);
+      }
+    }
+    for (const [target, state] of dirtyStates) {
+      if (
+        state.animationDirtyIndices.size &&
+        state.animationDirtyVersion !== state.charTransformsVersion
+      ) {
+        state.animationDirtyIndices.clear();
+      }
+      if (!state.animationDirtyIndices.size)
+        state.animationDirtyBaseVersion = state.charTransformsVersion;
+      state.charTransformsVersion++;
+      state.animationDirtyVersion = state.charTransformsVersion;
+      state.paintDirty = true;
+      if (state.visible) scheduleRender(target);
+    }
+    if (flushNow) flushPendingRenders();
+    for (const target of finishedTargets) {
+      startCharAnimationFinishedHat(target);
+    }
+    if (!charAnimations.size) releaseAnimationTicker();
+  }
+
+  let renderFlushLoopRunning = false;
+
+  function renderFlushLoop() {
+    if (!drawsAreActive()) flushPendingRenders();
+    if (pendingRenderTargets.size) {
+      requestAnimationFrame(renderFlushLoop);
+    } else {
+      renderFlushLoopRunning = false;
+    }
+  }
+
+  function ensureRenderFlushTicker() {
+    if (renderFlushLoopRunning) return;
+    renderFlushLoopRunning = true;
+    requestAnimationFrame(renderFlushLoop);
+  }
+
+  function requestRenderFlush() {
+    ensureRenderFlushTicker();
+  }
+
+  let preDrawFlushActive = false;
+
+  function ensurePreDrawHook() {
+    if (!renderer || typeof renderer.draw !== "function") return false;
+    if (!renderer.draw.irisTextWrapped) {
+      const originalDraw = renderer.draw;
+      const wrappedDraw = function () {
+        const hook = renderer.irisTextPreDraw;
+        if (hook) {
+          try {
+            hook();
+          } catch (e) {
+            console.error("[Iris Text]", e);
+          }
+        }
+        return originalDraw.apply(this, arguments);
+      };
+      wrappedDraw.irisTextWrapped = true;
+      renderer.draw = wrappedDraw;
+    }
+    renderer.irisTextPreDraw = preDrawUpdate;
+    preDrawFlushActive = true;
+    return true;
+  }
+
+  function scheduleRender(target) {
+    if (!preDrawFlushActive) ensurePreDrawHook();
+    pendingRenderTargets.add(target);
+    requestRenderFlush();
+  }
+
+  const cullEmpty = { empty: true };
+  const cullMarginMin = 48;
+  const cullMarginFactor = 0.35;
+  const cullShapeEffects = [
+    "horizontal_shear",
+    "vertical_shear",
+    "repeat_x",
+    "repeat_y",
+  ];
+  let cullEmptyCanvas = null;
+
+  function getStageBounds() {
+    const left = renderer ? renderer._xLeft : NaN;
+    const right = renderer ? renderer._xRight : NaN;
+    const bottom = renderer ? renderer._yBottom : NaN;
+    const top = renderer ? renderer._yTop : NaN;
+    if (
+      Number.isFinite(left) &&
+      Number.isFinite(right) &&
+      Number.isFinite(bottom) &&
+      Number.isFinite(top) &&
+      right > left &&
+      top > bottom
+    ) {
+      return { left, right, bottom, top };
+    }
+    const width = runtime.stageWidth;
+    const height = runtime.stageHeight;
+    return {
+      left: -width / 2,
+      right: width / 2,
+      bottom: -height / 2,
+      top: height / 2,
+    };
+  }
+
+  function getDrawableTransform(target) {
+    if (
+      !renderer ||
+      !renderer._allDrawables ||
+      target.drawableID === undefined ||
+      target.drawableID === null
+    )
+      return null;
+    const drawable = renderer._allDrawables[target.drawableID];
+    if (
+      !drawable ||
+      !drawable._position ||
+      !drawable._scale ||
+      !Number.isFinite(drawable._direction)
+    )
+      return null;
+    return {
+      x: drawable._position[0],
+      y: drawable._position[1],
+      direction: drawable._direction,
+      scaleX: drawable._scale[0],
+      scaleY: drawable._scale[1],
+      visible: drawable._visible !== false,
+    };
+  }
+
+  function hasShapeChangingEffects(target) {
+    const effects = target.effects;
+    if (!effects) return false;
+    for (let i = 0; i < cullShapeEffects.length; i++) {
+      if (effects[cullShapeEffects[i]]) return true;
+    }
+    return false;
+  }
+
+  function computeNeededDocRegion(target, anchorX, anchorY) {
+    const transform = getDrawableTransform(target);
+    if (!transform || hasShapeChangingEffects(target)) return null;
+    const scaleX = transform.scaleX / 100;
+    const scaleY = transform.scaleY / 100;
+    if (
+      !Number.isFinite(scaleX) ||
+      !Number.isFinite(scaleY) ||
+      !Number.isFinite(transform.x) ||
+      !Number.isFinite(transform.y)
+    )
+      return null;
+    if (Math.abs(scaleX) < 1e-9 || Math.abs(scaleY) < 1e-9) return cullEmpty;
+    const stage = getStageBounds();
+    const angle = -(((90 - transform.direction) * Math.PI) / 180);
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (let corner = 0; corner < 4; corner++) {
+      const dx = (corner & 1 ? stage.right : stage.left) - transform.x;
+      const dy = (corner & 2 ? stage.top : stage.bottom) - transform.y;
+      const px = anchorX + (dx * cos - dy * sin) / scaleX;
+      const py = anchorY - (dx * sin + dy * cos) / scaleY;
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+    if (
+      !Number.isFinite(minX) ||
+      !Number.isFinite(maxX) ||
+      !Number.isFinite(minY) ||
+      !Number.isFinite(maxY)
+    )
+      return null;
+    return {
+      x0: minX,
+      y0: minY,
+      x1: maxX,
+      y1: maxY,
+      visible: transform.visible,
+    };
+  }
+
+  function shadowReach(settings) {
+    if (!settings) return 0;
+    const blur = Math.max(0, Scratch.Cast.toNumber(settings.blur));
+    const offsetX = Scratch.Cast.toNumber(settings.offsetX);
+    const offsetY = Scratch.Cast.toNumber(settings.offsetY);
+    return blur * 3 + Math.hypot(offsetX, offsetY) + 2;
+  }
+
+  function borderReach(settings) {
+    if (!settings) return 0;
+    return Math.max(0, Scratch.Cast.toNumber(settings.size)) + 2;
+  }
+
+  function computeCull(target, state, docW, docH, anchorX, anchorY) {
+    const needed = computeNeededDocRegion(target, anchorX, anchorY);
+    if (needed === null) return { unknown: true, anchorX, anchorY, docW, docH };
+    const region = {
+      empty: false,
+      x0: 0,
+      y0: 0,
+      x1: docW,
+      y1: docH,
+      docW,
+      docH,
+      anchorX,
+      anchorY,
+      globalShadowReach: state.textShadow.enabled
+        ? shadowReach(state.textShadow)
+        : 0,
+      globalBorderReach: state.textBorder.enabled
+        ? borderReach(state.textBorder)
+        : 0,
+    };
+    if (
+      needed === cullEmpty ||
+      needed.x1 < 0 ||
+      needed.x0 > docW ||
+      needed.y1 < 0 ||
+      needed.y0 > docH
+    ) {
+      region.empty = true;
+      region.x1 = 0;
+      region.y1 = 0;
+      return region;
+    }
+    const margin = Math.max(
+      cullMarginMin,
+      cullMarginFactor * Math.max(needed.x1 - needed.x0, needed.y1 - needed.y0)
+    );
+    region.x0 = Math.max(0, Math.floor(needed.x0 - margin));
+    region.y0 = Math.max(0, Math.floor(needed.y0 - margin));
+    region.x1 = Math.min(docW, Math.ceil(needed.x1 + margin));
+    region.y1 = Math.min(docH, Math.ceil(needed.y1 + margin));
+    if (
+      region.x0 <= 0 &&
+      region.y0 <= 0 &&
+      region.x1 >= docW &&
+      region.y1 >= docH
+    )
+      return null;
+    return region;
+  }
+
+  function opMayBeVisible(op, cull) {
+    const size = op.font["font-size"];
+    const scale = op.scale != null ? Math.abs(op.scale) : 1;
+    let reach =
+      Math.max(size * 1.3, Math.abs(op.width || 0)) * Math.max(1, scale);
+    reach += op.shadow ? shadowReach(op.shadow) : cull.globalShadowReach;
+    reach +=
+      op.border && Scratch.Cast.toNumber(op.border.size) > 0
+        ? borderReach(op.border)
+        : cull.globalBorderReach;
+    if (op.blur > 0) reach += (op.blur / 100) * size * 2.5;
+    return (
+      op.x + reach >= cull.x0 &&
+      op.x - reach <= cull.x1 &&
+      op.y + reach >= cull.y0 &&
+      op.y - reach <= cull.y1
+    );
+  }
+
+  function computeCullBounds(
+    state,
+    paintOps,
+    cull,
+    docW,
+    docH,
+    textWidth,
+    textHeight,
+    textBoxOffsetX,
+    originX,
+    originY
+  ) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+
+    const backgroundBorderSize = state.textBackground.enabled
+      ? Math.max(0, Scratch.Cast.toNumber(state.textBackgroundBorder.size))
+      : 0;
+    if (state.textBackground.enabled) {
+      const padding = Math.max(
+        0,
+        Scratch.Cast.toNumber(state.textBackground.padding)
+      );
+      const halfWidth = textWidth / 2 + padding + backgroundBorderSize;
+      const halfHeight = textHeight / 2 + padding + backgroundBorderSize;
+      minX = originX + textBoxOffsetX - halfWidth;
+      maxX = originX + textBoxOffsetX + halfWidth;
+      minY = originY - halfHeight;
+      maxY = originY + halfHeight;
+    }
+
+    for (let i = 0; i < paintOps.length; i++) {
+      const op = paintOps[i];
+      if (op.text === "\u00A0" || op.text === "") continue;
+      const shape = getGlyphShapeForFontStyle(op.text, op.font);
+      if (!shape) continue;
+
+      const dimensionScaleX = op.dimensionScaleX || 1;
+      const dimensionScaleY = op.dimensionScaleY || 1;
+      const quadScale = op.scale == null ? 1 : op.scale;
+      const width = shape.canvas.width / destScale;
+      const height = shape.canvas.height / destScale;
+      const pivotX = width / 2;
+      const pivotY = height / 2;
+      const drawX =
+        op.x - (shape.baselineOriginXEm + shape.advance / 2) * dimensionScaleX;
+      const drawY =
+        op.y +
+        (shape.fontAscentEm - shape.fontDescentEm) / 2 -
+        shape.baselineOriginYEm * dimensionScaleY;
+      const rotation = (-(op.rotation || 0) * Math.PI) / 180;
+      const cos = Math.cos(rotation);
+      const sin = Math.sin(rotation);
+
+      const shadowExtent = op.shadow
+        ? shadowReach(op.shadow)
+        : cull.globalShadowReach;
+      const borderExtent =
+        op.border && Scratch.Cast.toNumber(op.border.size) > 0
+          ? borderReach(op.border)
+          : cull.globalBorderReach;
+      let reach = Math.max(shadowExtent, borderExtent);
+      if (op.blur > 0) reach += (op.blur / 100) * op.font["font-size"] * 2.5;
+      reach *= Math.max(
+        1,
+        Math.abs(quadScale),
+        dimensionScaleX,
+        dimensionScaleY
+      );
+
+      for (let corner = 0; corner < 4; corner++) {
+        const relX = (corner & 1 ? width * dimensionScaleX : 0) - pivotX;
+        const relY = (corner & 2 ? height * dimensionScaleY : 0) - pivotY;
+        const x = drawX + pivotX + (relX * cos - relY * sin) * quadScale;
+        const y = drawY + pivotY + (relX * sin + relY * cos) * quadScale;
+        if (x - reach < minX) minX = x - reach;
+        if (x + reach > maxX) maxX = x + reach;
+        if (y - reach < minY) minY = y - reach;
+        if (y + reach > maxY) maxY = y + reach;
+      }
+    }
+
+    const x0 = Math.max(0, minX);
+    const y0 = Math.max(0, minY);
+    const x1 = Math.min(docW, maxX);
+    const y1 = Math.min(docH, maxY);
+    if (x1 > x0 && y1 > y0) {
+      return { x0, y0, x1, y1, anchorX: cull.anchorX, anchorY: cull.anchorY };
+    }
+    return {
+      x0: 0,
+      y0: 0,
+      x1: docW,
+      y1: docH,
+      anchorX: cull.anchorX,
+      anchorY: cull.anchorY,
+    };
+  }
+
+  function cullNeedsRerender(target, state) {
+    const rendered = state.cullRegion;
+    if (!rendered) return false;
+    const needed = computeNeededDocRegion(
+      target,
+      rendered.anchorX,
+      rendered.anchorY
+    );
+    if (rendered.unknown) return needed !== null;
+    if (needed === null) return true;
+    if (needed === cullEmpty || !needed.visible) return false;
+    const x0 = Math.max(0, needed.x0);
+    const y0 = Math.max(0, needed.y0);
+    const x1 = Math.min(rendered.docW, needed.x1);
+    const y1 = Math.min(rendered.docH, needed.y1);
+    if (x1 < x0 || y1 < y0) return false;
+    if (rendered.empty) return true;
+    return (
+      x0 < rendered.x0 - 0.5 ||
+      y0 < rendered.y0 - 0.5 ||
+      x1 > rendered.x1 + 0.5 ||
+      y1 > rendered.y1 + 0.5
+    );
+  }
+
+  function refreshCulledTargets() {
+    const targets = runtime.targets;
+    if (!targets) return;
+    for (let i = 0; i < targets.length; i++) {
+      const target = targets[i];
+      if (typeof target.getCustomState !== "function") continue;
+      const state = target.getCustomState(stateKey);
+      if (
+        !state ||
+        !state.cullOffscreen ||
+        !state.visible ||
+        state.skinId === null ||
+        !state.cullRegion
+      )
+        continue;
+      if (
+        state.renderInFlight ||
+        glyphWorker.waiters.has(target) ||
+        pendingRenderTargets.has(target)
+      )
+        continue;
+      if (!cullNeedsRerender(target, state)) continue;
+      state.paintFingerprint = null;
+      state.paintDirty = true;
+      renderTarget(target);
+    }
+  }
+
+  function maskStageTransformChanged(target, state) {
+    const previous = state.maskStageTransform;
+    if (!previous) return false;
+    const current = getDrawableTransform(target);
+    if (!current) return false;
+    return (
+      previous.x !== current.x ||
+      previous.y !== current.y ||
+      previous.direction !== current.direction ||
+      previous.scaleX !== current.scaleX ||
+      previous.scaleY !== current.scaleY
+    );
+  }
+
+  function refreshStageMappedMaskTargets() {
+    const targets = runtime.targets;
+    if (!targets) return;
+    for (let i = 0; i < targets.length; i++) {
+      const target = targets[i];
+      if (typeof target.getCustomState !== "function") continue;
+      const state = target.getCustomState(stateKey);
+      if (
+        !state ||
+        !state.visible ||
+        state.skinId === null ||
+        !state.maskStageTransform
+      )
+        continue;
+      if (
+        state.renderInFlight ||
+        glyphWorker.waiters.has(target) ||
+        pendingRenderTargets.has(target)
+      )
+        continue;
+      if (!maskStageTransformChanged(target, state)) continue;
+      state.paintFingerprint = null;
+      state.paintDirty = true;
+      renderTarget(target);
+    }
+  }
+
+  function repairSkinBindings() {
+    const targets = runtime.targets;
+    for (let i = 0; i < targets.length; i++) {
+      const target = targets[i];
+      const state = target.getCustomState(stateKey);
+      if (!state || !state.visible || state.skinId === null) continue;
+      const drawable = renderer._allDrawables[target.drawableID];
+      if (!drawable) continue;
+      const skin = renderer._allSkins[state.skinId];
+      if (!skin) {
+        state.skinId = null;
+        state.paintFingerprint = null;
+        state.paintDirty = true;
+        scheduleRender(target);
+        continue;
+      }
+      if (drawable.skin === skin) continue;
+      renderer.updateDrawableSkinId(target.drawableID, state.skinId);
+      if (skin.irisVirtualHull)
+        drawable.setConvexHullPoints(cloneHull(skin.irisVirtualHull));
+      runtime.requestRedraw();
+    }
+  }
+
+  function preDrawUpdate() {
+    lastDrawAt = performance.now();
+    refreshNativeResolutionTargets();
+    if (charAnimations.size) computeCharAnimationsFrame(false);
+    repairSkinBindings();
+    flushPendingRenders();
+    refreshCulledTargets();
+    refreshStageMappedMaskTargets();
+  }
+
+  function getEmptyCullCanvas() {
+    if (!cullEmptyCanvas) {
+      cullEmptyCanvas = document.createElement("canvas");
+      cullEmptyCanvas.width = 1;
+      cullEmptyCanvas.height = 1;
+    }
+    return cullEmptyCanvas;
+  }
+
+  function flushPendingRenders() {
+    if (!pendingRenderTargets.size) return;
+    const renderTargets = Array.from(pendingRenderTargets);
+    pendingRenderTargets.clear();
+    for (const target of renderTargets) {
+      const state = getState(target);
+      if (state.visible) renderTarget(target);
+    }
+  }
+
+  function flushRenderIfDirty(target) {
+    if (!pendingRenderTargets.has(target)) return Promise.resolve();
+    pendingRenderTargets.delete(target);
+    const state = getState(target);
+    const promise = state.visible ? renderTarget(target) : Promise.resolve();
+    if (pendingRenderTargets.size) requestRenderFlush();
+    return promise || Promise.resolve();
+  }
+
+  function scheduleTextRender(target) {
+    const state = getState(target);
+    if (!state.visible) {
+      pendingRenderTargets.delete(target);
+      return;
+    }
+    if (preDrawFlushActive || ensurePreDrawHook()) {
+      scheduleRender(target);
+      return;
+    }
+    pendingRenderTargets.delete(target);
+    renderTarget(target);
+  }
+
+  function schedulePaint(target, state) {
+    state.paintDirty = true;
+    state.paintFingerprint = null;
+    if (state.visible) scheduleRender(target);
+  }
+
+  function getLayoutKey(state) {
+    return getShapeKey(state);
+  }
+
+  function getPaintOpsGeometryKey(state, layoutKey) {
+    return layoutKey + "\u0004" + state.align;
+  }
+
+  function getPaintOpsKey(state, layoutKey) {
+    return (
+      getPaintOpsGeometryKey(state, layoutKey) +
+      "\u0004" +
+      state.charMasksVersion +
+      "\u0004" +
+      state.charTransformsVersion
+    );
+  }
+
+  const emptyOverride = {
+    x: 0,
+    y: 0,
+    rotation: 0,
+    opacity: 1,
+    scale: 1,
+    color: null,
+  };
+
+  function addTagIndex(charsByTag, index, tags) {
+    if (!tags || !tags.length) return;
+    for (let t = 0; t < tags.length; t++) {
+      const tag = tags[t];
+      let list = charsByTag.get(tag);
+      if (!list) {
+        list = [];
+        charsByTag.set(tag, list);
+      }
+      list.push(index);
+    }
+  }
+
+  const emptyPerspectiveGeometry = {
+    maxShiftX: 0,
+    maxShiftY: 0,
+    maxCharacterExtent: 0,
+    perspectives: [],
+  };
+
+  function applyPerspectiveSpacing(
+    lineRuns,
+    lineWidths,
+    lineTextWidths,
+    lineBounds,
+    align,
+    state
+  ) {
+    let maxWidth = 0;
+    const spansByPerspective = new Map();
+    for (let lineIndex = 0; lineIndex < lineRuns.length; lineIndex++) {
+      const runs = lineRuns[lineIndex];
+      const lineWidth = lineWidths[lineIndex];
+      const lineOffset =
+        align === "right"
+          ? -lineWidth
+          : align === "center"
+            ? -lineWidth / 2
+            : 0;
+      for (const run of runs) {
+        for (let i = 0; i < run.chars.length; i++) {
+          const rc = run.chars[i];
+          const position = run.positions[i];
+          const localStartX = run.runStartX + position.shapedX;
+          const localEndX =
+            localStartX + position.advance + (rc._trailingCollapse || 0);
+          for (const perspective of rc.perspectives || []) {
+            let span = spansByPerspective.get(perspective);
+            if (!span) {
+              span = {
+                perspective,
+                minX: Infinity,
+                maxX: -Infinity,
+                lines: new Map(),
+              };
+              spansByPerspective.set(perspective, span);
+            }
+            const startX = lineOffset + localStartX;
+            const endX = lineOffset + localEndX;
+            let lineSpan = span.lines.get(lineIndex);
+            if (!lineSpan) {
+              lineSpan = {
+                startX: localStartX,
+                endX: localEndX,
+                lineOffset,
+                inkMinX: Infinity,
+                inkMaxX: -Infinity,
+                height: rc.size || 0,
+              };
+              span.lines.set(lineIndex, lineSpan);
+            } else {
+              lineSpan.startX = Math.min(lineSpan.startX, localStartX);
+              lineSpan.endX = Math.max(lineSpan.endX, localEndX);
+              lineSpan.height = Math.max(lineSpan.height, rc.size || 0);
+            }
+            if (rc.char !== " " && rc.char !== "\u00A0") {
+              const shape = getGlyphShapeForFontStyle(rc.char, run.fontStyle);
+              const shapeStartX =
+                localStartX +
+                (position.advance - shape.advance) / 2 -
+                shape.baselineOriginXEm;
+              const shapeEndX = shapeStartX + shape.canvas.width / destScale;
+              const shadow =
+                rc.shadow ||
+                (state.textShadow.enabled ? state.textShadow : null);
+              const border =
+                rc.border ||
+                (state.textBorder.enabled ? state.textBorder : null);
+              const padding = Math.max(
+                ((rc.blur || 0) / 100) * (rc.size || 0) * 0.5,
+                shadow
+                  ? Math.max(0, shadow.blur) +
+                      Math.max(
+                        Math.abs(shadow.offsetX),
+                        Math.abs(shadow.offsetY)
+                      )
+                  : 0,
+                border ? Math.max(0, border.size) : 0
+              );
+              const paddedStartX = lineOffset + shapeStartX - padding;
+              const paddedEndX = lineOffset + shapeEndX + padding;
+              lineSpan.inkMinX = Math.min(lineSpan.inkMinX, paddedStartX);
+              lineSpan.inkMaxX = Math.max(lineSpan.inkMaxX, paddedEndX);
+              span.minX = Math.min(span.minX, paddedStartX);
+              span.maxX = Math.max(span.maxX, paddedEndX);
+            }
+          }
+        }
+      }
+    }
+    const lineContractions = lineRuns.map(() => []);
+    for (const span of spansByPerspective.values()) {
+      const sourceWidth = span.maxX - span.minX;
+      if (!(sourceWidth > 0)) continue;
+      const depth = clampRange(span.perspective.scaleStrength, 0, 0.85);
+      const projectX = (x) => {
+        const localX = x - span.minX;
+        return localX / (1 + (depth * localX) / sourceWidth);
+      };
+      for (const [lineIndex, lineSpan] of span.lines) {
+        if (!Number.isFinite(lineSpan.inkMaxX)) continue;
+        const projectedRightX = span.minX + projectX(lineSpan.inkMaxX);
+        lineContractions[lineIndex].push({
+          endX: lineSpan.endX,
+          delta: lineSpan.lineOffset + lineSpan.endX - projectedRightX,
+        });
+      }
+    }
+    for (let lineIndex = 0; lineIndex < lineRuns.length; lineIndex++) {
+      const contractions = lineContractions[lineIndex]
+        .filter(
+          (span) => Number.isFinite(span.delta) && Math.abs(span.delta) > 0.0001
+        )
+        .sort((a, b) => a.endX - b.endX);
+      const runs = lineRuns[lineIndex];
+      const shiftedWidth = (x) =>
+        contractions.reduce(
+          (sum, span) => sum + (span.endX <= x ? span.delta : 0),
+          0
+        );
+      for (const run of runs) {
+        const originalRunStart = run.runStartX;
+        const runShift = shiftedWidth(originalRunStart);
+        run.runStartX = originalRunStart - runShift;
+        let runEnd = run.runStartX;
+        for (let i = 0; i < run.positions.length; i++) {
+          const position = run.positions[i];
+          const originalX = originalRunStart + position.shapedX;
+          const charShift = shiftedWidth(originalX);
+          position.shapedX -= charShift - runShift;
+          runEnd = Math.max(
+            runEnd,
+            run.runStartX + position.shapedX + position.advance
+          );
+        }
+        run.runWidth = Math.max(0, runEnd - run.runStartX);
+      }
+      lineWidths[lineIndex] = Math.max(
+        0,
+        lineWidths[lineIndex] -
+          contractions.reduce((sum, span) => sum + span.delta, 0)
+      );
+      lineTextWidths[lineIndex] = lineWidths[lineIndex];
+      if (lineBounds[lineIndex].minX === 0)
+        lineBounds[lineIndex].maxX = lineWidths[lineIndex];
+      maxWidth = Math.max(maxWidth, lineWidths[lineIndex]);
+    }
+    return maxWidth;
+  }
+
+  function buildPerspectiveGeometry(lineRuns) {
+    const perspectives = new Set();
+    let maxLineExtent = 0;
+    let maxLineHeight = 0;
+    for (let lineIndex = 0; lineIndex < lineRuns.length; lineIndex++) {
+      let lineExtent = 0;
+      for (const run of lineRuns[lineIndex]) {
+        for (const position of run.positions) lineExtent += position.advance;
+        for (let i = 0; i < run.chars.length; i++) {
+          const rc = run.chars[i];
+          maxLineHeight = Math.max(maxLineHeight, rc.size || 0);
+          if (!rc.perspectives || !rc.perspectives.length) continue;
+          for (const perspective of rc.perspectives)
+            perspectives.add(perspective);
+        }
+      }
+      maxLineExtent = Math.max(maxLineExtent, lineExtent);
+    }
+    if (!perspectives.size) return emptyPerspectiveGeometry;
+    const perspectiveList = Array.from(perspectives);
+    const maxShiftX = perspectiveList.reduce(
+      (max, item) => Math.max(max, Math.abs(item.x)),
+      0
+    );
+    const maxShiftY = perspectiveList.reduce(
+      (max, item) => Math.max(max, Math.abs(item.y)),
+      0
+    );
+    const maxCharacterExtent = perspectiveList.some((item) => item.rotation)
+      ? Math.max(maxLineExtent, maxLineHeight * lineRuns.length)
+      : 0;
+    return {
+      maxShiftX,
+      maxShiftY,
+      maxCharacterExtent,
+      perspectives: perspectiveList,
+    };
+  }
+
+  function renderTarget(target) {
+    const startTime = perfStart();
+    const previousScale = destScale;
+    const state = getState(target);
+    destScale = resolutionScaleForState(state);
+    try {
+      return renderTargetNow(target);
+    } finally {
+      destScale = previousScale;
+      perfEnd("render.total", startTime);
+    }
+  }
+
+  function renderTargetNow(target) {
+    const state = getState(target);
+    if (!state.visible) return;
+    if (state.renderInFlight) {
+      state.renderQueued = true;
+      return state.renderPromise || Promise.resolve();
+    }
+
+    const shapeKey = getShapeKey(state);
+    const layoutKey = getLayoutKey(state);
+    let layout = state.layout;
+    if (
+      state.shapeKey !== shapeKey ||
+      state.layoutKey !== layoutKey ||
+      !layout ||
+      state.fontsPendingAtMeasure ||
+      !layout.lineHasArrangement ||
+      !layout.lineVerticalOffsets ||
+      !layout.lineCenterBases ||
+      !layout.lineBounds
+    ) {
+      const richChars = parseRichText(state.rawText, state.baseStyle);
+      applyCharacterStyleOverrides(richChars, state.charStyleOverrides);
+      const families = richChars.families;
+      state.layoutFamilies = families;
+      let fontsPending = false;
+      for (const family of families) {
+        if (!loadedDocumentFonts.has(family)) fontsPending = true;
+        ensureDocumentFont(family);
+      }
+      ensureFontCoverage(richChars);
+      const layoutStart = perfStart();
+      const measured = measureRichText(glyphMeasureCtx, richChars, state);
+      perfEnd("render.layout", layoutStart);
+      layout = measured;
+      state.shapeKey = shapeKey;
+      state.layout = layout;
+      state.fontsPendingAtMeasure = fontsPending;
+    }
+    state.layoutKey = layoutKey;
+    if (!layout.perspectiveSpacingApplied) {
+      let maxWidthAfterPerspective = applyPerspectiveSpacing(
+        layout.lineRuns,
+        layout.lineWidths,
+        layout.lineTextWidths,
+        layout.lineBounds,
+        state.align,
+        state
+      );
+      for (let li = 0; li < layout.lineWidths.length; li++) {
+        if (!layout.lineHasArrangement || !layout.lineHasArrangement[li])
+          continue;
+        layout.lineWidths[li] = Math.max(
+          layout.lineWidths[li],
+          layout.lineBounds[li].maxX - layout.lineBounds[li].minX
+        );
+        maxWidthAfterPerspective = Math.max(
+          maxWidthAfterPerspective,
+          layout.lineWidths[li]
+        );
+      }
+      layout.maxWidth = maxWidthAfterPerspective;
+      layout.perspectiveSpacingApplied = true;
+    }
+    const {
+      lines,
+      lineWidths,
+      lineTextWidths,
+      lineBounds,
+      lineHasArrangement,
+      lineVerticalOffsets,
+      lineHeights,
+      lineCenterBases,
+      lineSoftWrapped,
+      lineVerticalOriginOffset,
+      totalHeight,
+      maxWidth,
+      lineRuns,
+      maxShadowExtent,
+      maxBorderExtent,
+      maxBlurExtent,
+    } = layout;
+    let perspectiveGeometry = layout.perspectiveGeometry;
+    if (!perspectiveGeometry) {
+      perspectiveGeometry = buildPerspectiveGeometry(lineRuns);
+      layout.perspectiveGeometry = perspectiveGeometry;
+    }
+
+    const lineHeight = state.baseStyle.size * state.lineSpacing;
+
+    const decorationPad = Math.max(
+      0,
+      Scratch.Cast.toNumber(state.textBackground.padding),
+      Scratch.Cast.toNumber(state.textBackground.padding) +
+        (state.textBackground.enabled
+          ? Scratch.Cast.toNumber(state.textBackgroundBorder.size)
+          : 0),
+      Scratch.Cast.toNumber(state.textBorder.size),
+      Scratch.Cast.toNumber(state.textShadow.blur) * 3 +
+        Math.abs(Scratch.Cast.toNumber(state.textShadow.offsetX)),
+      Scratch.Cast.toNumber(state.textShadow.blur) * 3 +
+        Math.abs(Scratch.Cast.toNumber(state.textShadow.offsetY)),
+      maxShadowExtent || 0,
+      maxBorderExtent || 0
+    );
+    const basePad = Math.max(
+      64,
+      state.baseStyle.size * 2,
+      decorationPad + state.baseStyle.size,
+      decorationPad + (maxBlurExtent || 0) + 2
+    );
+    let padX = Math.max(
+      basePad,
+      basePad + (layout.arrangementExtentX || 0),
+      perspectiveGeometry.maxShiftX +
+        perspectiveGeometry.maxCharacterExtent +
+        decorationPad
+    );
+    let padY = Math.max(
+      basePad,
+      basePad + (layout.arrangementExtentY || 0),
+      perspectiveGeometry.maxShiftY +
+        perspectiveGeometry.maxCharacterExtent +
+        decorationPad
+    );
+
+    ensureTypingBox(state);
+    let effectiveMaxWidth = Math.max(
+      state.maxWidth && state.maxWidth > 0 ? state.maxWidth : maxWidth,
+      maxWidth
+    );
+    let effectiveMaxHeight =
+      state.maxHeight && state.maxHeight > 0 ? state.maxHeight : totalHeight;
+    if (state.typingBoxWidth > effectiveMaxWidth)
+      effectiveMaxWidth = state.typingBoxWidth;
+    if (state.typingBoxHeight > effectiveMaxHeight)
+      effectiveMaxHeight = state.typingBoxHeight;
+
+    let minCharacterX = 0;
+    let maxCharacterX = 0;
+    let minCharacterY = 0;
+    let maxCharacterY = 0;
+    const characterGrace = Math.max(2, 2 / destScale);
+    const charOverrides = state.charOverrides;
+    for (let li = 0; li < lineRuns.length; li++) {
+      const centerLineW =
+        state.typingBoxLineWidths &&
+        state.typingBoxLineWidths.length === lines.length
+          ? state.typingBoxLineWidths[li]
+          : lineTextWidths[li];
+      const bounds = {
+        minX: lineBounds[li].minX,
+        maxX: Math.max(lineBounds[li].maxX, centerLineW),
+      };
+      const lineShift = getLineAlignmentShift(
+        state.align,
+        effectiveMaxWidth,
+        bounds
+      );
+      const justifySpaceCount =
+        state.align === "justify" &&
+        lineSoftWrapped[li] &&
+        effectiveMaxWidth > lineWidths[li]
+          ? lines[li].filter((rc) => rc.char === " " && !rc._hang).length
+          : 0;
+      const justifyExtra =
+        justifySpaceCount > 0
+          ? (effectiveMaxWidth - lineWidths[li]) / justifySpaceCount
+          : 0;
+      const lineCenterY =
+        -totalHeight / 2 +
+        lineVerticalOriginOffset +
+        lineCenterBases[li] +
+        lineVerticalOffsets[li];
+      let spacesBefore = 0;
+
+      for (const run of lineRuns[li]) {
+        for (let i = 0; i < run.chars.length; i++) {
+          const rc = run.chars[i];
+          const pos = run.positions[i];
+          if (rc.char === " " || rc.char === "\u00A0" || rc.char === "\n") {
+            if (rc.char === " ") spacesBefore++;
+            continue;
+          }
+          const index = run.startIndex + i;
+          const override = charOverrides[index] || emptyOverride;
+          const scaleY = rc.dimensionScaleY || 1;
+          const scaleX = rc.dimensionScaleX || 1;
+          const shape = getGlyphShapeForFontStyle(rc.char, run.fontStyle);
+          if (!shape) continue;
+          const charCenterX = lineHasArrangement[li]
+            ? lineShift +
+              rc._flowCenterX +
+              (rc.arrangementOffset ? 0 : spacesBefore * justifyExtra) +
+              (override.x || 0)
+            : lineShift +
+              run.runStartX +
+              pos.shapedX +
+              pos.advance / 2 +
+              spacesBefore * justifyExtra +
+              (override.x || 0);
+          const charCenterY =
+            lineCenterY -
+            (rc.arrangementOffset ? rc.arrangementOffset.y : 0) -
+            (override.y || 0);
+          const advanceCenterX = shape.baselineOriginXEm + shape.advance / 2;
+          const baselineY = (shape.fontAscentEm - shape.fontDescentEm) / 2;
+          const drawX = charCenterX - advanceCenterX * scaleX;
+          const drawY =
+            charCenterY + baselineY - shape.baselineOriginYEm * scaleY;
+          const glyphWidth = shape.canvas.width / destScale;
+          const glyphHeight = shape.canvas.height / destScale;
+          const pivotX = glyphWidth / 2;
+          const pivotY = glyphHeight / 2;
+          const rotation = (-(override.rotation || 0) * Math.PI) / 180;
+          const rotationCos = Math.cos(rotation);
+          const rotationSin = Math.sin(rotation);
+          const characterScale = override.scale == null ? 1 : override.scale;
+
+          for (let corner = 0; corner < 4; corner++) {
+            const relX = (corner & 1 ? glyphWidth * scaleX : 0) - pivotX;
+            const relY = (corner & 2 ? glyphHeight * scaleY : 0) - pivotY;
+            const x =
+              drawX +
+              pivotX +
+              (relX * rotationCos - relY * rotationSin) * characterScale;
+            const y =
+              drawY +
+              pivotY +
+              (relX * rotationSin + relY * rotationCos) * characterScale;
+            minCharacterX = Math.min(minCharacterX, x);
+            maxCharacterX = Math.max(maxCharacterX, x);
+            minCharacterY = Math.min(minCharacterY, y);
+            maxCharacterY = Math.max(maxCharacterY, y);
+          }
+          if (rc.char === " ") spacesBefore++;
+        }
+      }
+    }
+    padX = Math.max(
+      padX,
+      -minCharacterX - effectiveMaxWidth / 2 + characterGrace,
+      maxCharacterX - effectiveMaxWidth / 2 + characterGrace
+    );
+    padY = Math.max(
+      padY,
+      -minCharacterY - effectiveMaxHeight / 2 + characterGrace,
+      maxCharacterY - effectiveMaxHeight / 2 + characterGrace
+    );
+    if (state.textBackground.enabled) {
+      const backgroundReach =
+        Math.max(0, Scratch.Cast.toNumber(state.textBackground.padding)) +
+        Math.max(0, Scratch.Cast.toNumber(state.textBackgroundBorder.size)) +
+        2;
+      const heightOverflow = Math.max(0, totalHeight - effectiveMaxHeight);
+      padY = Math.max(
+        padY,
+        backgroundReach +
+          (state.growDownwardOnly ? heightOverflow : heightOverflow / 2)
+      );
+    }
+
+    const docW = Math.ceil(effectiveMaxWidth + padX * 2);
+    const docH = Math.ceil(effectiveMaxHeight + padY * 2);
+
+    const originX = docW / 2;
+    const originY = state.growDownwardOnly ? padY + totalHeight / 2 : docH / 2;
+    const firstLineHeight = lineHeights.length ? lineHeights[0] : lineHeight;
+    const anchorY = state.growDownwardOnly
+      ? padY + firstLineHeight / 2
+      : originY;
+
+    let textBoxOffsetX = 0;
+    let textBoxWidth = maxWidth;
+    if (lineWidths.length > 0) {
+      const typingBoxLineWidths = state.typingBoxLineWidths;
+      const isFinalTypingLine =
+        !!typingBoxLineWidths && typingBoxLineWidths.length === lines.length;
+      let textBoxMinX = Infinity;
+      let textBoxMaxX = -Infinity;
+      for (let li = 0; li < lineWidths.length; li++) {
+        const centerLineW = isFinalTypingLine
+          ? typingBoxLineWidths[li]
+          : lineTextWidths[li];
+        const bounds = {
+          minX: lineBounds[li].minX,
+          maxX: Math.max(lineBounds[li].maxX, centerLineW),
+        };
+        const lineShift = getLineAlignmentShift(
+          state.align,
+          effectiveMaxWidth,
+          bounds
+        );
+        textBoxMinX = Math.min(textBoxMinX, lineShift + bounds.minX);
+        textBoxMaxX = Math.max(textBoxMaxX, lineShift + bounds.maxX);
+      }
+      textBoxOffsetX = (textBoxMinX + textBoxMaxX) / 2;
+      textBoxWidth = textBoxMaxX - textBoxMinX;
+    }
+
+    const geometryKey =
+      getPaintOpsGeometryKey(state, layoutKey) +
+      "\u0004" +
+      docW +
+      "\u0004" +
+      docH +
+      "\u0004" +
+      (state.growDownwardOnly ? 1 : 0);
+    const paintOpsKey =
+      geometryKey +
+      "\u0004" +
+      state.charMasksVersion +
+      "\u0004" +
+      state.charTransformsVersion;
+    let paintOps = state.paintOps;
+    let charBoxes = state.charBoxes;
+
+    const geometryUnchanged =
+      state.paintOpsGeometryKey === geometryKey &&
+      state.paintOpsLayout === layout &&
+      !!paintOps;
+    let transformsUnchanged =
+      state.paintOpsTransformsVersion === state.charTransformsVersion;
+    let transformsUpdatedInPlace = false;
+
+    if (
+      geometryUnchanged &&
+      !transformsUnchanged &&
+      state.animationDirtyVersion === state.charTransformsVersion &&
+      state.animationDirtyBaseVersion === state.paintOpsTransformsVersion &&
+      state.paintOpsMasksVersion === state.charMasksVersion &&
+      state.animationDirtyIndices.size &&
+      state.paintOpsByCharIndex
+    ) {
+      for (const index of state.animationDirtyIndices) {
+        const op = state.paintOpsByCharIndex[index];
+        if (!op) continue;
+        const override = state.charOverrides[index] || emptyOverride;
+        op.x = op.baseX + (override.x || 0);
+        op.y = op.baseY - (override.y || 0);
+        op.rotation = override.rotation || 0;
+        op.opacity = override.opacity == null ? 1 : override.opacity;
+        op.scale = override.scale == null ? 1 : override.scale;
+        const box = charBoxes[index];
+        if (box) {
+          box.x = op.x - originX;
+          box.y = originY - op.y;
+        }
+      }
+      state.animationDirtyIndices.clear();
+      state.paintOpsTransformsVersion = state.charTransformsVersion;
+      state.paintOpsKey = paintOpsKey;
+      transformsUnchanged = true;
+      transformsUpdatedInPlace = true;
+    }
+
+    if (
+      !transformsUpdatedInPlace &&
+      geometryUnchanged &&
+      transformsUnchanged &&
+      state.paintOpsKey !== paintOpsKey
+    ) {
+      for (let i = 0; i < paintOps.length; i++) {
+        const op = paintOps[i];
+        op.mask = state.charMasks[op.charIndex] || null;
+      }
+      state.paintOpsKey = paintOpsKey;
+      state.paintOpsMasksVersion = state.charMasksVersion;
+
+      const fingerprint = fingerprintMaskOps(paintOps, docW, docH);
+      if (fingerprint === state.paintFingerprint && state.skinId !== null) {
+        state.paintDirty = false;
+        return;
+      }
+      state.paintFingerprint = fingerprint;
+    } else if (
+      !transformsUpdatedInPlace &&
+      (state.paintOpsKey !== paintOpsKey ||
+        state.paintOpsLayout !== layout ||
+        !paintOps)
+    ) {
+      if (state.charBoxesLayout !== layout) {
+        charBoxes = [];
+        state.charBoxesLayout = layout;
+      }
+      const charsByTag = layout.charsByTag;
+      const prevPaintOps = paintOps;
+      const opPool = state.paintOpPool || (state.paintOpPool = []);
+      const paintOpsByCharIndex = [];
+      if (prevPaintOps) {
+        for (let i = prevPaintOps.length - 1; i >= 0; i--)
+          opPool.push(prevPaintOps[i]);
+      }
+      paintOps = [];
+      const letterSpacing = state.letterSpacing || 0;
+      const typingBoxLineWidths = state.typingBoxLineWidths;
+      const isFinalTypingLine =
+        !!typingBoxLineWidths && typingBoxLineWidths.length === lines.length;
+      const charOverrides = state.charOverrides;
+
+      for (let li = 0; li < lines.length; li++) {
+        const line = lines[li];
+        const runs = lineRuns[li];
+        const lineW = lineWidths[li];
+        const centerLineW = isFinalTypingLine
+          ? typingBoxLineWidths[li]
+          : lineTextWidths[li];
+        const justifySpaceCount =
+          state.align === "justify" &&
+          lineSoftWrapped[li] &&
+          effectiveMaxWidth > lineW
+            ? line.filter((rc) => rc.char === " " && !rc._hang).length
+            : 0;
+        const justifyExtra =
+          justifySpaceCount > 0
+            ? (effectiveMaxWidth - lineW) / justifySpaceCount
+            : 0;
+        const bounds = {
+          minX: lineBounds[li].minX,
+          maxX: Math.max(lineBounds[li].maxX, centerLineW),
+        };
+        const lineShift = getLineAlignmentShift(
+          state.align,
+          effectiveMaxWidth,
+          bounds
+        );
+        const lineX = originX + lineShift;
+
+        const textStartY = originY - totalHeight / 2;
+        const baseCenterY =
+          textStartY +
+          lineVerticalOriginOffset +
+          lineCenterBases[li] +
+          lineVerticalOffsets[li];
+
+        let spacesBefore = 0;
+        for (const run of runs) {
+          const rc0 = run.chars[0];
+
+          const underline = !!rc0.underline;
+          const strike = !!rc0.strike;
+          const style = run.fontStyle;
+          const runOriginX = lineX + run.runStartX;
+
+          for (let i = 0; i < run.chars.length; i++) {
+            const rc = run.chars[i];
+            const pos = run.positions[i];
+            const index = run.startIndex + i;
+            const o = charOverrides[index] || emptyOverride;
+
+            const arrangementOffset = rc.arrangementOffset || emptyOverride;
+            const charCenterX = lineHasArrangement[li]
+              ? originX +
+                lineShift +
+                rc._flowCenterX +
+                (rc.arrangementOffset ? 0 : spacesBefore * justifyExtra) +
+                o.x
+              : runOriginX +
+                pos.shapedX +
+                pos.advance / 2 +
+                spacesBefore * justifyExtra +
+                o.x;
+            const charCenterY =
+              baseCenterY -
+              (rc.arrangementOffset ? arrangementOffset.y : 0) -
+              o.y;
+            const rotation = o.rotation || 0;
+            const opacity = o.opacity == null ? 1 : o.opacity;
+            const scale = o.scale == null ? 1 : o.scale;
+            const ch = rc.char === " " ? "\u00A0" : rc.char;
+            const mask = state.charMasks[index] || null;
+
+            const op = opPool.length ? opPool.pop() : {};
+            op.text = ch;
+            op.image = rc.image || null;
+            op.x = charCenterX;
+            op.y = charCenterY;
+            op.baseX = charCenterX - o.x;
+            op.baseY = charCenterY + o.y;
+            op.rotation = rotation;
+            op.opacity = opacity;
+            op.scale = scale;
+            op.perspectives = rc.perspectives || null;
+            op.color = o.color || rc.color;
+            op.font = style;
+            op.rawFontFamily = rc0.font;
+            op.letterSpacing = letterSpacing;
+            op.underline = underline;
+            op.strike = strike;
+            op.width = pos.advance;
+            op.dimensionScaleX = rc.dimensionScaleX || 1;
+            op.dimensionScaleY = rc.dimensionScaleY || 1;
+            op.mask = mask;
+            op.charIndex = index;
+            op.gradient = o.color ? null : rc.gradient || null;
+            op.gradientSpanId = o.color ? null : rc.gradientSpanId || null;
+            op.gradientOccurrenceIndex = o.color
+              ? -1
+              : rc.gradientOccurrenceIndex != null
+                ? rc.gradientOccurrenceIndex
+                : -1;
+            op.blur = rc.blur || 0;
+            op.shadow = rc.shadow || null;
+            op.border = rc.border || null;
+            op.layer = rc.layer || 0;
+            op.fx = resolveEffectState(
+              rc.effects,
+              state.charEffects ? state.charEffects[index] : null
+            );
+            paintOps.push(op);
+            paintOpsByCharIndex[index] = op;
+
+            if (rc.char === " ") spacesBefore++;
+
+            let box = charBoxes[index];
+            if (!box) {
+              box = {
+                index,
+                char: rc.char,
+                tags: rc.tags,
+                style: characterStyleSnapshot(rc),
+              };
+              charBoxes[index] = box;
+            } else if (!styleSnapshotMatches(box.style, rc)) {
+              box.style = characterStyleSnapshot(rc);
+            }
+            box.width = pos.advance;
+            box.height = rc.size * (rc.dimensionScaleY || 1);
+            box.x = charCenterX - originX;
+            box.y = originY - charCenterY;
+          }
+        }
+      }
+
+      state.paintOps = paintOps;
+      state.paintOpsByCharIndex = paintOpsByCharIndex;
+      state.paintOpsKey = paintOpsKey;
+      state.paintOpsGeometryKey = geometryKey;
+      state.paintOpsLayout = layout;
+      state.paintOpsTransformsVersion = state.charTransformsVersion;
+      state.paintOpsMasksVersion = state.charMasksVersion;
+      state.animationDirtyIndices.clear();
+      state.charBoxes = charBoxes;
+      state.charsByTag = charsByTag;
+      state.drawableWidth = docW;
+      state.drawableHeight = docH;
+
+      const fingerprint = fingerprintPaintOps(
+        paintOps,
+        docW,
+        docH,
+        state.align,
+        layout.dimensions
+      );
+      if (fingerprint === state.paintFingerprint && state.skinId !== null) {
+        state.paintDirty = false;
+        return;
+      }
+      state.paintFingerprint = fingerprint;
+    } else if (!transformsUpdatedInPlace) {
+      if (state.paintFingerprint !== null && state.skinId !== null) {
+        state.paintDirty = false;
+        return;
+      }
+    }
+
+    const cullInfo = state.cullOffscreen
+      ? computeCull(
+          target,
+          state,
+          docW,
+          docH,
+          originX,
+          anchorY != null ? anchorY : originY
+        )
+      : null;
+    const hasPerspective = !!(
+      layout.perspectiveGeometry &&
+      layout.perspectiveGeometry.perspectives.length
+    );
+    const cull =
+      !layout.hasArrangement && !hasPerspective && cullInfo && !cullInfo.unknown
+        ? cullInfo
+        : null;
+    if (deferForWorkerGlyphs(target, state, paintOps, cull)) {
+      state.paintFingerprint = null;
+      return;
+    }
+    glyphWorker.waiters.delete(target);
+
+    state.renderQueued = false;
+    state.cullRegion = cullInfo;
+    state.cullBounds = cull
+      ? computeCullBounds(
+          state,
+          paintOps,
+          cull,
+          docW,
+          docH,
+          textBoxWidth,
+          totalHeight,
+          textBoxOffsetX,
+          originX,
+          originY
+        )
+      : null;
+    const compositeStart = perfStart();
+    compositeGlyphsAndPush(
+      target,
+      state,
+      paintOps,
+      docW,
+      docH,
+      textBoxWidth,
+      totalHeight,
+      textBoxOffsetX,
+      originX,
+      originY,
+      anchorY,
+      cull
+    );
+    perfEnd("render.composite", compositeStart);
+    state.lastPaintAt = performance.now();
+    state.workerDeferrals = 0;
+    state.paintDirty = false;
+    state.hasPaintedOnce = true;
+    state.renderInFlight = false;
+    state.renderPromise = null;
+    if (state.renderQueued) {
+      state.renderQueued = false;
+      scheduleRender(target);
+    }
+    return Promise.resolve();
+  }
+
+  const lastCompositeCrop = {
+    x: 0,
+    y: 0,
+    scale: destScale,
+  };
+
+  function paintOpsHaveMask(paintOps) {
+    for (let i = 0; i < paintOps.length; i++) {
+      if (paintOps[i].mask) return true;
+    }
+    return false;
+  }
+
+  function getStageMaskTransform(target) {
+    const transform = getDrawableTransform(target);
+    if (!transform) return null;
+    if (
+      !Number.isFinite(transform.x) ||
+      !Number.isFinite(transform.y) ||
+      !Number.isFinite(transform.direction)
+    )
+      return null;
+    if (
+      !Number.isFinite(transform.scaleX) ||
+      !Number.isFinite(transform.scaleY)
+    )
+      return null;
+    if (Math.abs(transform.scaleX) < 1e-9 || Math.abs(transform.scaleY) < 1e-9)
+      return null;
+    return transform;
+  }
+
+  function compositeGlyphsAndPush(
+    target,
+    state,
+    paintOps,
+    docW,
+    docH,
+    textWidth,
+    textHeight,
+    textBoxOffsetX,
+    originX,
+    originY,
+    anchorY,
+    cull
+  ) {
+    state.maskStageTransform = null;
+    if (cull && cull.empty) {
+      pushCanvasToDrawable(
+        target,
+        getEmptyCullCanvas(),
+        docW,
+        docH,
+        originX,
+        anchorY != null ? anchorY : originY,
+        destScale
+      );
+      releaseStateOutputCanvas(state);
+      return;
+    }
+    const pinnedKeys = new Set();
+    for (let i = 0; i < paintOps.length; i++) {
+      const op = paintOps[i];
+      if (op.text === "\u00A0" || op.text === "") continue;
+      if (cull && !opMayBeVisible(op, cull)) continue;
+      pinnedKeys.add(
+        glyphCacheKey(
+          op.text,
+          op.font["font-family"],
+          op.font["font-size"],
+          op.font["font-weight"],
+          op.font["font-style"],
+          destScale
+        )
+      );
+    }
+    pinGlyphKeysForFrame(pinnedKeys);
+    const spriteAnchorY = anchorY != null ? anchorY : originY;
+    let maskStage = null;
+    if (state.mapMasksToStageCoordinates && paintOpsHaveMask(paintOps)) {
+      maskStage = getStageMaskTransform(target);
+      state.maskStageTransform = maskStage;
+      if (!preDrawFlushActive) ensurePreDrawHook();
+    }
+    let canvas;
+    try {
+      canvas = compositeGlyphsToCanvasWebGL2(
+        state,
+        paintOps,
+        docW,
+        docH,
+        textWidth,
+        textHeight,
+        textBoxOffsetX,
+        originX,
+        originY,
+        cull,
+        maskStage,
+        spriteAnchorY
+      );
+    } finally {
+      unpinGlyphKeysForFrame(pinnedKeys);
+    }
+    if (!canvas) {
+      if (!webglUnavailableLogged) {
+        webglUnavailableLogged = true;
+        console.error(
+          "[Iris Text] WebGL2 is not available in this environment; text cannot be rendered."
+        );
+      }
+      return;
+    }
+    pushCanvasToDrawable(
+      target,
+      canvas,
+      docW,
+      docH,
+      originX - lastCompositeCrop.x,
+      (anchorY != null ? anchorY : originY) - lastCompositeCrop.y,
+      lastCompositeCrop.scale
+    );
+  }
+
+  const loadedDocumentFonts = new Set();
+  for (const font of languageFonts) loadedDocumentFonts.add(font.id);
+  const pendingDocumentFonts = new Map();
+  const fontLoadMaxRetries = 8;
+  const fontLoadRetryDelayMs = 150;
+
+  function rerenderVisibleTextTargets(fonts) {
+    for (const candidate of runtime.targets) {
+      const state = candidate.getCustomState(stateKey);
+      if (!state || !state.visible) continue;
+      if (fonts && state.layoutFamilies instanceof Set) {
+        let usesFont = false;
+        for (const font of fonts) {
+          if (state.layoutFamilies.has(font)) {
+            usesFont = true;
+            break;
+          }
+        }
+        if (!usesFont) continue;
+      }
+      state.shapeKey = null;
+      state.layoutKey = null;
+      state.layout = null;
+      state.paintFingerprint = null;
+      scheduleRender(candidate);
+    }
+  }
+
+  let rerenderVisibleTextTargetsQueued = false;
+  let rerenderAllFonts = false;
+  const pendingRerenderFonts = new Set();
+
+  function requestRerenderVisibleTextTargets(fontId) {
+    if (fontId === undefined) rerenderAllFonts = true;
+    else pendingRerenderFonts.add(fontId);
+    if (rerenderVisibleTextTargetsQueued) return;
+    rerenderVisibleTextTargetsQueued = true;
+    Promise.resolve().then(() => {
+      rerenderVisibleTextTargetsQueued = false;
+      const fonts = rerenderAllFonts ? null : new Set(pendingRerenderFonts);
+      rerenderAllFonts = false;
+      pendingRerenderFonts.clear();
+      rerenderVisibleTextTargets(fonts);
+    });
+  }
+
+  const fontProbeText = "AaBbGgQqWwZz01@#";
+  const fontProbeControlFamilies = ["serif", "sans-serif", "monospace"];
+  let fontProbeCtx = null;
+  let fontProbeControlWidths = null;
+
+  function getFontProbeCtx() {
+    if (fontProbeCtx) return fontProbeCtx;
+    const canvas = document.createElement("canvas");
+    fontProbeCtx = canvas.getContext("2d");
+    return fontProbeCtx;
+  }
+
+  function measureFontProbeWidth(fontFamilyCss) {
+    const ctx = getFontProbeCtx();
+    ctx.font = `16px ${fontFamilyCss}`;
+    return ctx.measureText(fontProbeText).width;
+  }
+
+  function getFontProbeControlWidths() {
+    if (fontProbeControlWidths) return fontProbeControlWidths;
+    fontProbeControlWidths = fontProbeControlFamilies.map(
+      measureFontProbeWidth
+    );
+    return fontProbeControlWidths;
+  }
+
+  function isFontActuallyRendering(fontId) {
+    const rawFamily = `"${fontId}"`;
+    const controlWidths = getFontProbeControlWidths();
+    const testedWidths = fontProbeControlFamilies.map((fallback) =>
+      measureFontProbeWidth(`${rawFamily}, ${fallback}`)
+    );
+    for (let i = 0; i < testedWidths.length; i++) {
+      if (Math.abs(testedWidths[i] - controlWidths[i]) > 0.5) return true;
+    }
+    return false;
+  }
+
+  function ensureDocumentFont(fontId, attempt) {
+    attempt = attempt || 0;
+    if (
+      !document.fonts ||
+      loadedDocumentFonts.has(fontId) ||
+      pendingDocumentFonts.has(fontId)
+    )
+      return;
+    const fontSpec = `16px ${cssFontFamily(fontId)}`;
+    const loadStart = perfStart();
+    const promise = document.fonts
+      .load(fontSpec, "M")
+      .catch(() => [])
+      .then((loadedFaces) => {
+        perfEnd("font.load", loadStart);
+        for (const face of loadedFaces) knownLoadedFontFaces.add(face);
+        pendingDocumentFonts.delete(fontId);
+        const apiReady =
+          typeof document.fonts.check === "function"
+            ? document.fonts.check(fontSpec, "M")
+            : true;
+        const ready = apiReady && isFontActuallyRendering(fontId);
+        if (ready) {
+          loadedDocumentFonts.add(fontId);
+          invalidateGlyphCacheForFamily(cssFontFamily(fontId));
+          charAdvanceCache.clear();
+          requestRerenderVisibleTextTargets(fontId);
+          registerWorkerFont(fontId);
+        } else if (attempt < fontLoadMaxRetries) {
+          setTimeout(
+            () => ensureDocumentFont(fontId, attempt + 1),
+            fontLoadRetryDelayMs
+          );
+        } else {
+          loadedDocumentFonts.add(fontId);
+        }
+      });
+    pendingDocumentFonts.set(fontId, promise);
+  }
+
+  const fontCharsChecked = new Map();
+  const knownLoadedFontFaces = new WeakSet();
+
+  function ensureFontCoverage(richChars) {
+    if (!document.fonts) return;
+    let missing = null;
+    for (let i = 0; i < richChars.length; i++) {
+      const rc = richChars[i];
+      const char = rc.char;
+      if (char === "\n" || char === " " || char === "\u00A0") continue;
+      if (!loadedDocumentFonts.has(rc.font)) continue;
+      let seen = fontCharsChecked.get(rc.font);
+      if (!seen) {
+        seen = new Set();
+        fontCharsChecked.set(rc.font, seen);
+      }
+      if (seen.has(char)) continue;
+      seen.add(char);
+      if (!missing) missing = new Map();
+      missing.set(rc.font, (missing.get(rc.font) || "") + char);
+    }
+    if (!missing) return;
+    for (const [fontId, chars] of missing) {
+      document.fonts
+        .load(`16px "${fontId}"`, chars)
+        .catch(() => [])
+        .then((faces) => {
+          let discovered = false;
+          for (const face of faces) {
+            if (!knownLoadedFontFaces.has(face)) {
+              knownLoadedFontFaces.add(face);
+              discovered = true;
+            }
+          }
+          if (!discovered) return;
+          invalidateGlyphCacheForFamily(cssFontFamily(fontId));
+          charAdvanceCache.clear();
+          requestRerenderVisibleTextTargets(fontId);
+        });
+    }
+  }
+
+  function preloadBuiltInFonts() {
+    if (!document.fonts) return;
+    const defaultFont = defaultBaseStyle().font;
+    if (documentHasFontFace(defaultFont)) ensureDocumentFont(defaultFont);
+    const connection =
+      typeof navigator !== "undefined" ? navigator.connection : null;
+    if (connection && connection.saveData) return;
+    const queue = fontIds.filter((id) => id !== defaultFont);
+    const loadNext = () => {
+      while (queue.length) {
+        const id = queue.shift();
+        if (!documentHasFontFace(id)) continue;
+        ensureDocumentFont(id);
         runWhenIdle(loadNext, 3000);
-    }
+        return;
+      }
+    };
+    runWhenIdle(loadNext, 3000);
+  }
 
-    function startupWarmup() {
-        preloadBuiltInFonts();
-        runWhenIdle(() => {
-            getGLCompositor();
-        }, 2000);
-    }
+  function startupWarmup() {
+    preloadBuiltInFonts();
+    runWhenIdle(classifyDocumentFonts, 2000);
+    runWhenIdle(() => {
+      getGLCompositor();
+    }, 2000);
+  }
 
-    function maskGroupKey(mask) {
-        return mask.targetName + '\u0001' + mask.costumeName + '\u0001' +
-            (mask.x || 0) + '\u0001' + (mask.y || 0) + '\u0001' +
-            (mask.zoom != null ? mask.zoom : 100) + '\u0001' +
-            (mask.rotation || 0);
-    }
+  function maskGroupKey(mask) {
+    return (
+      mask.targetName +
+      "\u0001" +
+      mask.costumeName +
+      "\u0001" +
+      (mask.x || 0) +
+      "\u0001" +
+      (mask.y || 0) +
+      "\u0001" +
+      (mask.zoom != null ? mask.zoom : 100) +
+      "\u0001" +
+      (mask.rotation || 0)
+    );
+  }
 
-    function glyphDrawRectPx(op, shape) {
-        const advanceCenterXEm = shape.baselineOriginXEm + shape.advance / 2;
-        const baselineYFromLineCenter = (shape.fontAscentEm - shape.fontDescentEm) / 2;
-        const scaleX = op.dimensionScaleX || 1;
-        const scaleY = op.dimensionScaleY || 1;
-        const drawXEm = op.x - advanceCenterXEm * scaleX;
-        const drawYEm = op.y + baselineYFromLineCenter - shape.baselineOriginYEm * scaleY;
-        const px = Math.round(drawXEm * destScale);
-        const py = Math.round(drawYEm * destScale);
-        return { px, py, w: shape.canvas.width * scaleX, h: shape.canvas.height * scaleY };
-    }
+  function glyphDrawRectPx(op, shape) {
+    const advanceCenterXEm = shape.baselineOriginXEm + shape.advance / 2;
+    const baselineYFromLineCenter =
+      (shape.fontAscentEm - shape.fontDescentEm) / 2;
+    const scaleX = op.dimensionScaleX || 1;
+    const scaleY = op.dimensionScaleY || 1;
+    const drawXEm = op.x - advanceCenterXEm * scaleX;
+    const drawYEm =
+      op.y + baselineYFromLineCenter - shape.baselineOriginYEm * scaleY;
+    const px = Math.round(drawXEm * destScale);
+    const py = Math.round(drawYEm * destScale);
+    return {
+      px,
+      py,
+      w: shape.canvas.width * scaleX,
+      h: shape.canvas.height * scaleY,
+    };
+  }
 
-    function computeSeamlessMaskSpansByIndex(paintOps) {
-        const spans = new Map();
-        let groupIndices = null;
-        let groupKey = null;
-        let box = emptyAABB();
+  function computeSeamlessMaskSpansByIndex(paintOps) {
+    const spans = new Map();
+    let groupIndices = null;
+    let groupKey = null;
+    let box = emptyAABB();
 
-        const flushGroup = () => {
-            if (!groupIndices || !groupIndices.length) return;
-            if (!aabbIsFinite(box)) return;
-            const spanW = Math.max(1, box.maxX - box.minX);
-            const spanH = Math.max(1, box.maxY - box.minY);
-            for (const gi of groupIndices) {
-                spans.set(gi, {
-                    spanW,
-                    spanH,
-                    originX: box.minX,
-                    originY: box.minY
-                });
-            }
-        };
+    const flushGroup = () => {
+      if (!groupIndices || !groupIndices.length) return;
+      if (!aabbIsFinite(box)) return;
+      const spanW = Math.max(1, box.maxX - box.minX);
+      const spanH = Math.max(1, box.maxY - box.minY);
+      for (const gi of groupIndices) {
+        spans.set(gi, {
+          spanW,
+          spanH,
+          originX: box.minX,
+          originY: box.minY,
+        });
+      }
+    };
 
-        for (let i = 0; i < paintOps.length; i++) {
-            const op = paintOps[i];
-            if (!op.mask || op.mask.seamless === false) {
-                flushGroup();
-                groupIndices = null;
-                groupKey = null;
-                continue;
-            }
-
-            const key = maskGroupKey(op.mask);
-            if (groupKey !== key) {
-                flushGroup();
-                groupIndices = [];
-                groupKey = key;
-                box = emptyAABB();
-            }
-            groupIndices.push(op.charIndex);
-
-            if (op.text === '\u00A0' || op.text === '') continue;
-
-            const shape = getGlyphShapeForFontStyle(op.text, op.font);
-            const rect = glyphDrawRectPx(op, shape);
-
-            expandAABBToPoint(box, rect.px, rect.py);
-            expandAABBToPoint(box, rect.px + rect.w, rect.py + rect.h);
-        }
+    for (let i = 0; i < paintOps.length; i++) {
+      const op = paintOps[i];
+      if (!op.mask || op.mask.seamless === false) {
         flushGroup();
+        groupIndices = null;
+        groupKey = null;
+        continue;
+      }
 
-        return spans;
-    }
-
-    function getSeamlessMaskSpans(state, paintOps, layoutDocKey) {
-        const cacheKey = layoutDocKey + '\u0003' + state.charMasksVersion;
-        if (state.maskSpansCacheKey === cacheKey && state.maskSpansCache) {
-            return state.maskSpansCache;
-        }
-        const spans = computeSeamlessMaskSpansByIndex(paintOps);
-        state.maskSpansCacheKey = cacheKey;
-        state.maskSpansCache = spans;
-        return spans;
-    }
-
-    function computeGradientSpansByIndex(paintOps) {
-        const spans = new Map();
-        let groupIndices = null;
-        let groupId = null;
-        let box = emptyAABB();
-
-        const flushGroup = () => {
-            if (!groupIndices || !groupIndices.length) return;
-            if (!aabbIsFinite(box)) return;
-            const spanW = Math.max(1, box.maxX - box.minX);
-            const spanH = Math.max(1, box.maxY - box.minY);
-            for (const gi of groupIndices) {
-                spans.set(gi, {
-                    spanW,
-                    spanH,
-                    originX: box.minX,
-                    originY: box.minY
-                });
-            }
-        };
-
-        for (let i = 0; i < paintOps.length; i++) {
-            const op = paintOps[i];
-            if (!op.gradient || !op.gradientSpanId) {
-                flushGroup();
-                groupIndices = null;
-                groupId = null;
-                continue;
-            }
-
-            if (groupId !== op.gradientSpanId) {
-                flushGroup();
-                groupIndices = [];
-                groupId = op.gradientSpanId;
-                box = emptyAABB();
-            }
-            groupIndices.push(op.charIndex);
-
-            if (op.text === '\u00A0' || op.text === '') continue;
-
-            const shape = getGlyphShapeForFontStyle(op.text, op.font);
-            const rect = glyphDrawRectPx(op, shape);
-            const padYPx = Math.round((shape.baselineOriginYEm - shape.fontAscentEm) * destScale);
-            const inkTop = rect.py + padYPx;
-            const inkBottom = rect.py + rect.h - padYPx;
-
-            expandAABBToPoint(box, rect.px, inkTop);
-            expandAABBToPoint(box, rect.px + rect.w, inkBottom);
-        }
+      const key = maskGroupKey(op.mask);
+      if (groupKey !== key) {
         flushGroup();
+        groupIndices = [];
+        groupKey = key;
+        box = emptyAABB();
+      }
+      groupIndices.push(op.charIndex);
 
-        return spans;
+      if (op.text === "\u00A0" || op.text === "") continue;
+
+      const shape = getGlyphShapeForFontStyle(op.text, op.font);
+      const rect = glyphDrawRectPx(op, shape);
+
+      expandAABBToPoint(box, rect.px, rect.py);
+      expandAABBToPoint(box, rect.px + rect.w, rect.py + rect.h);
     }
+    flushGroup();
 
-    function getGradientSpans(state, paintOps, layoutDocKey) {
-        const cacheKey = layoutDocKey + '\u0003' + state.charMaskGeometryVersion;
-        if (state.gradientSpansCacheKey === cacheKey && state.gradientSpansCache) {
-            return state.gradientSpansCache;
-        }
-        const spans = computeGradientSpansByIndex(paintOps);
-        const finalSpans = state.typingBoxGradientSpans;
-        if (finalSpans && finalSpans.size) {
-            for (const [charIndex, finalSpan] of finalSpans) {
-                spans.set(charIndex, finalSpan);
-            }
-        }
-        state.gradientSpansCacheKey = cacheKey;
-        state.gradientSpansCache = spans;
-        return spans;
+    return spans;
+  }
+
+  function getSeamlessMaskSpans(state, paintOps, layoutDocKey) {
+    const cacheKey = layoutDocKey + "\u0003" + state.charMasksVersion;
+    if (state.maskSpansCacheKey === cacheKey && state.maskSpansCache) {
+      return state.maskSpansCache;
     }
+    const spans = computeSeamlessMaskSpansByIndex(paintOps);
+    state.maskSpansCacheKey = cacheKey;
+    state.maskSpansCache = spans;
+    return spans;
+  }
 
-    const glQuadVs = `#version 300 es
+  function computeGradientSpansByIndex(paintOps) {
+    const spans = new Map();
+    let groupIndices = null;
+    let groupId = null;
+    let box = emptyAABB();
+
+    const flushGroup = () => {
+      if (!groupIndices || !groupIndices.length) return;
+      if (!aabbIsFinite(box)) return;
+      const spanW = Math.max(1, box.maxX - box.minX);
+      const spanH = Math.max(1, box.maxY - box.minY);
+      for (const gi of groupIndices) {
+        spans.set(gi, {
+          spanW,
+          spanH,
+          originX: box.minX,
+          originY: box.minY,
+        });
+      }
+    };
+
+    for (let i = 0; i < paintOps.length; i++) {
+      const op = paintOps[i];
+      if (!op.gradient || !op.gradientSpanId) {
+        flushGroup();
+        groupIndices = null;
+        groupId = null;
+        continue;
+      }
+
+      if (groupId !== op.gradientSpanId) {
+        flushGroup();
+        groupIndices = [];
+        groupId = op.gradientSpanId;
+        box = emptyAABB();
+      }
+      groupIndices.push(op.charIndex);
+
+      if (op.text === "\u00A0" || op.text === "") continue;
+
+      const shape = getGlyphShapeForFontStyle(op.text, op.font);
+      const rect = glyphDrawRectPx({ ...op, x: op.baseX, y: op.baseY }, shape);
+      const padYPx = Math.round(
+        (shape.baselineOriginYEm - shape.fontAscentEm) * destScale
+      );
+      const inkTop = rect.py + padYPx;
+      const inkBottom = rect.py + rect.h - padYPx;
+
+      expandAABBToPoint(box, rect.px, inkTop);
+      expandAABBToPoint(box, rect.px + rect.w, inkBottom);
+    }
+    flushGroup();
+
+    return spans;
+  }
+
+  function getGradientSpans(state, paintOps, layoutDocKey) {
+    const cacheKey =
+      layoutDocKey +
+      "\u0003" +
+      state.charMaskGeometryVersion +
+      "\u0003" +
+      state.charTransformsVersion;
+    if (state.gradientSpansCacheKey === cacheKey && state.gradientSpansCache) {
+      return state.gradientSpansCache;
+    }
+    const spans = computeGradientSpansByIndex(paintOps);
+    const finalSpans = state.typingBoxGradientSpans;
+    if (finalSpans && finalSpans.size) {
+      for (const [charIndex, finalSpan] of finalSpans) {
+        spans.set(charIndex, finalSpan);
+      }
+    }
+    state.gradientSpansCacheKey = cacheKey;
+    state.gradientSpansCache = spans;
+    return spans;
+  }
+
+  const glQuadVs = `#version 300 es
     layout(location=0) in vec2 a_corner;
     uniform vec2 u_canvasSize;
     uniform vec2 u_origin;
@@ -5374,7 +7604,7 @@ Enjoy!! :D
         v_uv = a_corner;
     }`;
 
-    const glFxSource = `
+  const glFxSource = `
     uniform int u_fx;
     uniform vec2 u_fxA;
     uniform vec2 u_fxB;
@@ -5477,7 +7707,7 @@ Enjoy!! :D
     }
     `;
 
-    const glDitherSource = `
+  const glDitherSource = `
     highp uint ditherPcg(highp uint v) {
         highp uint state = v * 747796405u + 2891336453u;
         highp uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
@@ -5494,7 +7724,7 @@ Enjoy!! :D
     }
     `;
 
-    const glGlyphFs = `#version 300 es
+  const glGlyphFs = `#version 300 es
     precision highp float;
     in vec2 v_uv;
     uniform sampler2D u_tex;
@@ -5586,7 +7816,7 @@ Enjoy!! :D
         fragColor = vec4(baseRgb * outA, outA);
     }`;
 
-    const glSolidFs = `#version 300 es
+  const glSolidFs = `#version 300 es
     precision highp float;
     in vec2 v_uv;
     uniform vec4 u_color;
@@ -5595,7 +7825,7 @@ Enjoy!! :D
         fragColor = vec4(u_color.rgb * u_color.a, u_color.a);
     }`;
 
-    const glEffectFs = `#version 300 es
+  const glEffectFs = `#version 300 es
     precision highp float;
     in vec2 v_uv;
     uniform sampler2D u_tex;
@@ -5604,7 +7834,7 @@ Enjoy!! :D
         fragColor = texture(u_tex, vec2(v_uv.x, 1.0 - v_uv.y));
     }`;
 
-    const glRoundRectFs = `#version 300 es
+  const glRoundRectFs = `#version 300 es
     precision highp float;
     in vec2 v_uv;
     uniform vec2 u_size;
@@ -5624,7 +7854,7 @@ Enjoy!! :D
         fragColor = vec4(u_color.rgb * outA, outA);
     }`;
 
-    const glBorderedRoundRectFs = `#version 300 es
+  const glBorderedRoundRectFs = `#version 300 es
     precision highp float;
     in vec2 v_uv;
     uniform vec2 u_size;
@@ -5656,7 +7886,7 @@ Enjoy!! :D
         fragColor = composited;
     }`;
 
-    const glMaskWipeFs = `#version 300 es
+  const glMaskWipeFs = `#version 300 es
     precision highp float;
     in vec2 v_uv;
     uniform sampler2D u_glyphTex;
@@ -5717,86 +7947,174 @@ Enjoy!! :D
         fragColor = vec4(mix(baseRgb, patternRgb, maskBlend) * outA, outA);
     }`;
 
-    function glCompileShader(gl, type, source) {
-        const shader = gl.createShader(type);
-        gl.shaderSource(shader, source);
-        gl.compileShader(shader);
-        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-            const info = gl.getShaderInfoLog(shader);
-            gl.deleteShader(shader);
-            throw new Error('could not compile shader: ' + info);
+  function glCompileShader(gl, type, source) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      const info = gl.getShaderInfoLog(shader);
+      gl.deleteShader(shader);
+      throw new Error("could not compile shader: " + info);
+    }
+    return shader;
+  }
+
+  function glLinkProgram(gl, vsSource, fsSource) {
+    const vs = glCompileShader(gl, gl.VERTEX_SHADER, vsSource);
+    const fs = glCompileShader(gl, gl.FRAGMENT_SHADER, fsSource);
+    const program = gl.createProgram();
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      const info = gl.getProgramInfoLog(program);
+      gl.deleteProgram(program);
+      throw new Error("could not link program: " + info);
+    }
+    return program;
+  }
+
+  function glUniformLocations(gl, program, names) {
+    const locations = {};
+    for (const name of names)
+      locations[name] = gl.getUniformLocation(program, name);
+    return locations;
+  }
+
+  let glCompositorInstance = null;
+  let glCompositorFailed = false;
+  let webglUnavailableLogged = false;
+
+  const stateOutputCanvases = new WeakMap();
+
+  function getStateOutputCanvas(state) {
+    let output = stateOutputCanvases.get(state);
+    if (!output) {
+      const canvas = document.createElement("canvas");
+      output = { canvas, ctx: canvas.getContext("2d") };
+      stateOutputCanvases.set(state, output);
+    }
+    return output;
+  }
+
+  function releaseStateOutputCanvas(state) {
+    const output = stateOutputCanvases.get(state);
+    if (!output) return;
+    stateOutputCanvases.delete(state);
+    output.canvas.width = 0;
+    output.canvas.height = 0;
+  }
+
+  function textImageDataURI(state) {
+    const output = stateOutputCanvases.get(state);
+    if (
+      !output ||
+      !output.serial ||
+      !output.canvas.width ||
+      !output.canvas.height
+    )
+      return "";
+    if (output.uri) return output.uri;
+    if (output.uriJob) return output.uriJob.promise;
+
+    const canvas = output.canvas;
+    const serial = output.serial;
+    const job = { promise: null };
+    job.promise = new Promise((resolve) => {
+      const finish = (uri) => {
+        if (output.uriJob === job) output.uriJob = null;
+        if (uri && output.serial === serial) output.uri = uri;
+        resolve(uri);
+      };
+      const fallback = () => {
+        try {
+          finish(canvas.toDataURL("image/png"));
+        } catch (e) {
+          finish("");
         }
-        return shader;
-    }
+      };
+      try {
+        canvas.toBlob((blob) => {
+          if (!blob) {
+            fallback();
+            return;
+          }
+          const reader = new FileReader();
+          reader.onload = () =>
+            finish(typeof reader.result === "string" ? reader.result : "");
+          reader.onerror = fallback;
+          reader.readAsDataURL(blob);
+        }, "image/png");
+      } catch (e) {
+        fallback();
+      }
+    });
+    output.uriJob = job;
+    return job.promise;
+  }
 
-    function glLinkProgram(gl, vsSource, fsSource) {
-        const vs = glCompileShader(gl, gl.VERTEX_SHADER, vsSource);
-        const fs = glCompileShader(gl, gl.FRAGMENT_SHADER, fsSource);
-        const program = gl.createProgram();
-        gl.attachShader(program, vs);
-        gl.attachShader(program, fs);
-        gl.linkProgram(program);
-        gl.deleteShader(vs);
-        gl.deleteShader(fs);
-        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-            const info = gl.getProgramInfoLog(program);
-            gl.deleteProgram(program);
-            throw new Error('could not link program: ' + info);
-        }
-        return program;
-    }
+  function whenTextPainted(target, state) {
+    const deadline = performance.now() + 2000;
+    const step = () => {
+      if (!state.visible || performance.now() > deadline)
+        return Promise.resolve();
+      if (pendingRenderTargets.has(target))
+        return flushRenderIfDirty(target).then(step);
+      if (!state.paintDirty) return Promise.resolve();
+      return new Promise((resolve) => setTimeout(resolve, 8)).then(step);
+    };
+    return step();
+  }
 
-    function glUniformLocations(gl, program, names) {
-        const locations = {};
-        for (const name of names) locations[name] = gl.getUniformLocation(program, name);
-        return locations;
-    }
+  function createGLCompositor() {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1;
+    canvas.height = 1;
+    const gl = canvas.getContext("webgl2", {
+      alpha: true,
+      premultipliedAlpha: true,
+      antialias: false,
+      preserveDrawingBuffer: false,
+      depth: false,
+      stencil: false,
+    });
+    if (!gl) return null;
 
-    let glCompositorInstance = null;
-    let glCompositorFailed = false;
-    let webglUnavailableLogged = false;
+    const quadBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
+    gl.bufferData(
+      gl.ARRAY_BUFFER,
+      new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]),
+      gl.STATIC_DRAW
+    );
 
-    function createGLCompositor() {
-        const canvas = document.createElement('canvas');
-        const outputCanvas = document.createElement('canvas');
-        const outputCtx = outputCanvas.getContext('2d');
-        canvas.width = 1;
-        canvas.height = 1;
-        const gl = canvas.getContext('webgl2', {
-            alpha: true,
-            premultipliedAlpha: true,
-            antialias: false,
-            preserveDrawingBuffer: false,
-            depth: false,
-            stencil: false
-        });
-        if (!gl) return null;
+    const quadVao = gl.createVertexArray();
+    gl.bindVertexArray(quadVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
 
-        const quadBuffer = gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
-
-        const quadVao = gl.createVertexArray();
-        gl.bindVertexArray(quadVao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
-        gl.enableVertexAttribArray(0);
-        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-        gl.bindVertexArray(null);
-
-        const glyphProgram = glLinkProgram(gl, glQuadVs, glGlyphFs);
-        const solidProgram = glLinkProgram(gl, glQuadVs, glSolidFs);
-        const roundRectProgram = glLinkProgram(gl, glQuadVs, glRoundRectFs);
-        const borderedRoundRectProgram = glLinkProgram(gl, glQuadVs, glBorderedRoundRectFs);
-        const maskWipeProgram = glLinkProgram(gl, glQuadVs, glMaskWipeFs);
-        const effectProgram = glLinkProgram(gl, glQuadVs, glEffectFs);
-        const imageBlurVs = `#version 300 es
+    const glyphProgram = glLinkProgram(gl, glQuadVs, glGlyphFs);
+    const solidProgram = glLinkProgram(gl, glQuadVs, glSolidFs);
+    const roundRectProgram = glLinkProgram(gl, glQuadVs, glRoundRectFs);
+    const borderedRoundRectProgram = glLinkProgram(
+      gl,
+      glQuadVs,
+      glBorderedRoundRectFs
+    );
+    const maskWipeProgram = glLinkProgram(gl, glQuadVs, glMaskWipeFs);
+    const effectProgram = glLinkProgram(gl, glQuadVs, glEffectFs);
+    const imageBlurVs = `#version 300 es
         layout(location=0) in vec2 a_corner;
         out vec2 v_uv;
         void main() {
             gl_Position = vec4(a_corner * 2.0 - 1.0, 0.0, 1.0);
             v_uv = a_corner;
         }`;
-        const imageBlurFs = `#version 300 es
+    const imageBlurFs = `#version 300 es
         precision highp float;
         in vec2 v_uv;
         uniform sampler2D u_tex;
@@ -5840,11 +8158,18 @@ Enjoy!! :D
                 fragColor = vec4(clamp(colorSum / alphaSum + dither, 0.0, 1.0), clamp(alphaSum / total + dither, 0.0, 1.0));
             }
         }`;
-        const imageBlurProgram = glLinkProgram(gl, imageBlurVs, imageBlurFs);
-        const imageBlurUniforms = glUniformLocations(gl, imageBlurProgram, [
-            'u_tex', 'u_sourceSize', 'u_outputSize', 'u_pad', 'u_direction', 'u_scale', 'u_radius', 'u_dither'
-        ]);
-        const shapeDilateFs = `#version 300 es
+    const imageBlurProgram = glLinkProgram(gl, imageBlurVs, imageBlurFs);
+    const imageBlurUniforms = glUniformLocations(gl, imageBlurProgram, [
+      "u_tex",
+      "u_sourceSize",
+      "u_outputSize",
+      "u_pad",
+      "u_direction",
+      "u_scale",
+      "u_radius",
+      "u_dither",
+    ]);
+    const shapeDilateFs = `#version 300 es
         precision highp float;
         in vec2 v_uv;
         uniform sampler2D u_tex;
@@ -5875,5310 +8200,7204 @@ Enjoy!! :D
             }
             fragColor = vec4(1.0, 1.0, 1.0, alpha);
         }`;
-        const shapeDilateProgram = glLinkProgram(gl, imageBlurVs, shapeDilateFs);
-        const shapeDilateUniforms = glUniformLocations(gl, shapeDilateProgram, [
-            'u_tex', 'u_sourceSize', 'u_outputSize', 'u_pad', 'u_scale', 'u_radius'
-        ]);
+    const shapeDilateProgram = glLinkProgram(gl, imageBlurVs, shapeDilateFs);
+    const shapeDilateUniforms = glUniformLocations(gl, shapeDilateProgram, [
+      "u_tex",
+      "u_sourceSize",
+      "u_outputSize",
+      "u_pad",
+      "u_scale",
+      "u_radius",
+    ]);
 
-        const glyphUniforms = glUniformLocations(gl, glyphProgram, [
-            'u_canvasSize', 'u_origin', 'u_size', 'u_pivot', 'u_rotation', 'u_scale', 'u_globalScale',
-            'u_tex', 'u_tint', 'u_alpha', 'u_dither', 'u_mode',
-            'u_gradStops[0]', 'u_gradLocalOrigin', 'u_gradGlyphSize', 'u_gradCount',
-            'u_gradAxis0', 'u_gradAxis1', 'u_gradCenter', 'u_gradRadius', 'u_gradType',
-            'u_gradStartAngle',
-            'u_fx', 'u_fxA', 'u_fxB', 'u_fxSkin', 'u_fxGeo', 'u_fxCol', 'u_fxRgb', 'u_fxRect',
-            'u_perspectiveRect[0]', 'u_perspectiveTransform[0]', 'u_perspectiveCount'
-        ]);
-        glyphUniforms.u_gradStopsBase = gl.getUniformLocation(glyphProgram, 'u_gradStops[0]');
+    const glyphUniforms = glUniformLocations(gl, glyphProgram, [
+      "u_canvasSize",
+      "u_origin",
+      "u_size",
+      "u_pivot",
+      "u_rotation",
+      "u_scale",
+      "u_globalScale",
+      "u_tex",
+      "u_tint",
+      "u_alpha",
+      "u_dither",
+      "u_mode",
+      "u_gradStops[0]",
+      "u_gradLocalOrigin",
+      "u_gradGlyphSize",
+      "u_gradCount",
+      "u_gradAxis0",
+      "u_gradAxis1",
+      "u_gradCenter",
+      "u_gradRadius",
+      "u_gradType",
+      "u_gradStartAngle",
+      "u_fx",
+      "u_fxA",
+      "u_fxB",
+      "u_fxSkin",
+      "u_fxGeo",
+      "u_fxCol",
+      "u_fxRgb",
+      "u_fxRect",
+      "u_perspectiveRect[0]",
+      "u_perspectiveTransform[0]",
+      "u_perspectiveCount",
+    ]);
+    glyphUniforms.u_gradStopsBase = gl.getUniformLocation(
+      glyphProgram,
+      "u_gradStops[0]"
+    );
 
-        const solidUniforms = glUniformLocations(gl, solidProgram, [
-            'u_canvasSize', 'u_origin', 'u_size', 'u_pivot', 'u_rotation', 'u_scale', 'u_globalScale', 'u_color',
-            'u_perspectiveRect[0]', 'u_perspectiveTransform[0]', 'u_perspectiveCount'
-        ]);
-        const roundRectUniforms = glUniformLocations(gl, roundRectProgram, [
-            'u_canvasSize', 'u_origin', 'u_size', 'u_pivot', 'u_rotation', 'u_scale', 'u_globalScale', 'u_radius', 'u_color',
-            'u_perspectiveRect[0]', 'u_perspectiveTransform[0]', 'u_perspectiveCount'
-        ]);
-        const borderedRoundRectUniforms = glUniformLocations(gl, borderedRoundRectProgram, [
-            'u_canvasSize', 'u_origin', 'u_size', 'u_pivot', 'u_rotation', 'u_scale', 'u_globalScale',
-            'u_outerRadius', 'u_borderInset', 'u_innerRadius', 'u_fillColor', 'u_borderColor',
-            'u_perspectiveRect[0]', 'u_perspectiveTransform[0]', 'u_perspectiveCount'
-        ]);
-        const maskWipeUniforms = glUniformLocations(gl, maskWipeProgram, [
-            'u_canvasSize', 'u_origin', 'u_size', 'u_pivot', 'u_rotation', 'u_scale', 'u_globalScale',
-            'u_glyphTex', 'u_patternTex', 'u_patternMatrix', 'u_texSizePx', 'u_wipeOriginPx', 'u_alpha', 'u_baseColor', 'u_maskOpacity', 'u_useGlyphColor',
-            'u_hasWipe', 'u_wipeInvert', 'u_wipeAxis', 'u_wipeStart', 'u_wipeEnd', 'u_patternWrap',
-            'u_fx', 'u_fxA', 'u_fxB', 'u_fxSkin', 'u_fxGeo', 'u_fxCol', 'u_fxRgb',
-            'u_perspectiveRect[0]', 'u_perspectiveTransform[0]', 'u_perspectiveCount'
-        ]);
+    const solidUniforms = glUniformLocations(gl, solidProgram, [
+      "u_canvasSize",
+      "u_origin",
+      "u_size",
+      "u_pivot",
+      "u_rotation",
+      "u_scale",
+      "u_globalScale",
+      "u_color",
+      "u_perspectiveRect[0]",
+      "u_perspectiveTransform[0]",
+      "u_perspectiveCount",
+    ]);
+    const roundRectUniforms = glUniformLocations(gl, roundRectProgram, [
+      "u_canvasSize",
+      "u_origin",
+      "u_size",
+      "u_pivot",
+      "u_rotation",
+      "u_scale",
+      "u_globalScale",
+      "u_radius",
+      "u_color",
+      "u_perspectiveRect[0]",
+      "u_perspectiveTransform[0]",
+      "u_perspectiveCount",
+    ]);
+    const borderedRoundRectUniforms = glUniformLocations(
+      gl,
+      borderedRoundRectProgram,
+      [
+        "u_canvasSize",
+        "u_origin",
+        "u_size",
+        "u_pivot",
+        "u_rotation",
+        "u_scale",
+        "u_globalScale",
+        "u_outerRadius",
+        "u_borderInset",
+        "u_innerRadius",
+        "u_fillColor",
+        "u_borderColor",
+        "u_perspectiveRect[0]",
+        "u_perspectiveTransform[0]",
+        "u_perspectiveCount",
+      ]
+    );
+    const maskWipeUniforms = glUniformLocations(gl, maskWipeProgram, [
+      "u_canvasSize",
+      "u_origin",
+      "u_size",
+      "u_pivot",
+      "u_rotation",
+      "u_scale",
+      "u_globalScale",
+      "u_glyphTex",
+      "u_patternTex",
+      "u_patternMatrix",
+      "u_texSizePx",
+      "u_wipeOriginPx",
+      "u_alpha",
+      "u_baseColor",
+      "u_maskOpacity",
+      "u_useGlyphColor",
+      "u_hasWipe",
+      "u_wipeInvert",
+      "u_wipeAxis",
+      "u_wipeStart",
+      "u_wipeEnd",
+      "u_patternWrap",
+      "u_fx",
+      "u_fxA",
+      "u_fxB",
+      "u_fxSkin",
+      "u_fxGeo",
+      "u_fxCol",
+      "u_fxRgb",
+      "u_perspectiveRect[0]",
+      "u_perspectiveTransform[0]",
+      "u_perspectiveCount",
+    ]);
 
-        const effectUniforms = glUniformLocations(gl, effectProgram, [
-            'u_canvasSize', 'u_origin', 'u_size', 'u_pivot', 'u_rotation', 'u_scale', 'u_globalScale', 'u_tex',
-            'u_perspectiveRect[0]', 'u_perspectiveTransform[0]', 'u_perspectiveCount'
-        ]);
+    const effectUniforms = glUniformLocations(gl, effectProgram, [
+      "u_canvasSize",
+      "u_origin",
+      "u_size",
+      "u_pivot",
+      "u_rotation",
+      "u_scale",
+      "u_globalScale",
+      "u_tex",
+      "u_perspectiveRect[0]",
+      "u_perspectiveTransform[0]",
+      "u_perspectiveCount",
+    ]);
 
-        const viewportDims = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
-        const detectedMaxSide = Math.min(
-            gl.getParameter(gl.MAX_TEXTURE_SIZE) || Infinity,
-            gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) || Infinity,
-            viewportDims ? Math.min(viewportDims[0], viewportDims[1]) : Infinity
+    const viewportDims = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+    const detectedMaxSide = Math.min(
+      gl.getParameter(gl.MAX_TEXTURE_SIZE) || Infinity,
+      gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) || Infinity,
+      viewportDims ? Math.min(viewportDims[0], viewportDims[1]) : Infinity
+    );
+    const maxSide =
+      Number.isFinite(detectedMaxSide) && detectedMaxSide > 0
+        ? detectedMaxSide
+        : 2048;
+    const floatColorBuffer =
+      !!gl.getExtension("EXT_color_buffer_float") ||
+      !!gl.getExtension("EXT_color_buffer_half_float");
+    const useFloatBlurTargets =
+      floatColorBuffer &&
+      (() => {
+        const probeTexture = gl.createTexture();
+        const probeFramebuffer = gl.createFramebuffer();
+        gl.bindTexture(gl.TEXTURE_2D, probeTexture);
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.RGBA16F,
+          1,
+          1,
+          0,
+          gl.RGBA,
+          gl.HALF_FLOAT,
+          null
         );
-        const maxSide = Number.isFinite(detectedMaxSide) && detectedMaxSide > 0 ? detectedMaxSide : 2048;
-        const floatColorBuffer = !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float');
-        const useFloatBlurTargets = floatColorBuffer && (() => {
-            const probeTexture = gl.createTexture();
-            const probeFramebuffer = gl.createFramebuffer();
-            gl.bindTexture(gl.TEXTURE_2D, probeTexture);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 1, 1, 0, gl.RGBA, gl.HALF_FLOAT, null);
-            gl.bindFramebuffer(gl.FRAMEBUFFER, probeFramebuffer);
-            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, probeTexture, 0);
-            const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-            gl.deleteFramebuffer(probeFramebuffer);
-            gl.deleteTexture(probeTexture);
-            return complete;
-        })();
-
-        const glyphTextures = new WeakMap();
-        const maskPatternTextures = new Map();
-        const imageBlurCache = new WeakMap();
-        const shapeDilateCache = new WeakMap();
-        const imageBlurFramebuffer = gl.createFramebuffer();
-
-        function getGlyphTexture(shape, forceUpload) {
-            const filter = shape.isImage && !globalImageSmoothing ? gl.NEAREST : gl.LINEAR;
-            if (shape.webglTexture) {
-                gl.bindTexture(gl.TEXTURE_2D, shape.webglTexture);
-                if (shape.webglFilter !== filter) {
-                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
-                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
-                    shape.webglFilter = filter;
-                }
-                return shape.webglTexture;
-            }
-            let tex = glyphTextures.get(shape);
-            if (!forceUpload && tex && tex.canvas === shape.canvas && tex.w === shape.canvas.width && tex.h === shape.canvas.height) {
-                gl.bindTexture(gl.TEXTURE_2D, tex.texture);
-                if (tex.filter !== filter) {
-                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
-                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
-                    tex.filter = filter;
-                }
-                return tex.texture;
-            }
-            if (!tex) {
-                tex = { texture: gl.createTexture() };
-                glyphTextures.set(shape, tex);
-            }
-            gl.bindTexture(gl.TEXTURE_2D, tex.texture);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, shape.canvas);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-            tex.canvas = shape.canvas;
-            tex.w = shape.canvas.width;
-            tex.h = shape.canvas.height;
-            tex.filter = filter;
-            return tex.texture;
-        }
-
-        function evictGlyphTexture(shape) {
-            const tex = glyphTextures.get(shape);
-            if (tex) {
-                gl.deleteTexture(tex.texture);
-                glyphTextures.delete(shape);
-            }
-            const blurred = imageBlurCache.get(shape);
-            if (blurred) {
-                for (const entry of blurred.values()) gl.deleteTexture(entry.webglTexture);
-                imageBlurCache.delete(shape);
-            }
-            const dilated = shapeDilateCache.get(shape);
-            if (dilated) {
-                for (const entry of dilated.values()) gl.deleteTexture(entry.webglTexture);
-                shapeDilateCache.delete(shape);
-            }
-        }
-
-        function getBlurredShape(shape, blurPxRaw) {
-            const radius = quantizeBlurPx(blurPxRaw);
-            if (!(radius > 0)) return null;
-            let cache = imageBlurCache.get(shape);
-            if (!cache) {
-                cache = new Map();
-                imageBlurCache.set(shape, cache);
-            }
-            const key = String(radius);
-            const cached = cache.get(key);
-            if (cached) return cached;
-            const pad = Math.ceil(radius * 5) + 2;
-            const fullOutputW = shape.canvas.width + pad * 2;
-            const fullOutputH = shape.canvas.height + pad * 2;
-            const textureScale = Math.min(1, maxSide / fullOutputW, maxSide / fullOutputH);
-            const outputW = Math.max(1, Math.ceil(fullOutputW * textureScale));
-            const outputH = Math.max(1, Math.ceil(fullOutputH * textureScale));
-            const makeTexture = (width, height) => {
-                const texture = gl.createTexture();
-                gl.bindTexture(gl.TEXTURE_2D, texture);
-                const internalFormat = useFloatBlurTargets ? gl.RGBA16F : gl.RGBA;
-                const type = useFloatBlurTargets ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
-                gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, width, height, 0, gl.RGBA, type, null);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-                return texture;
-            };
-            const intermediate = makeTexture(outputW, outputH);
-            const resultTexture = makeTexture(outputW, outputH);
-            const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
-            const previousViewport = gl.getParameter(gl.VIEWPORT);
-            const blendEnabled = gl.isEnabled(gl.BLEND);
-            gl.bindFramebuffer(gl.FRAMEBUFFER, imageBlurFramebuffer);
-            gl.viewport(0, 0, outputW, outputH);
-            gl.disable(gl.BLEND);
-            gl.useProgram(imageBlurProgram);
-            gl.bindVertexArray(quadVao);
-            gl.uniform1i(imageBlurUniforms.u_tex, 0);
-            gl.uniform2f(imageBlurUniforms.u_outputSize, outputW, outputH);
-            gl.uniform1f(imageBlurUniforms.u_dither, useFloatBlurTargets ? 0 : 1);
-            const drawBlurPass = (sourceTexture, sourceW, sourceH, targetTexture, padPx, direction, scale, passRadius) => {
-                gl.bindFramebuffer(gl.FRAMEBUFFER, imageBlurFramebuffer);
-                gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, targetTexture, 0);
-                gl.bindTexture(gl.TEXTURE_2D, sourceTexture);
-                gl.uniform2f(imageBlurUniforms.u_sourceSize, sourceW, sourceH);
-                gl.uniform2f(imageBlurUniforms.u_pad, padPx, padPx);
-                gl.uniform2f(imageBlurUniforms.u_direction, direction[0], direction[1]);
-                gl.uniform1f(imageBlurUniforms.u_scale, scale);
-                gl.uniform1f(imageBlurUniforms.u_radius, passRadius);
-                gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-            };
-            drawBlurPass(getGlyphTexture(shape), shape.canvas.width, shape.canvas.height, intermediate, pad * textureScale, [1, 0], textureScale, radius * textureScale);
-            drawBlurPass(intermediate, outputW, outputH, resultTexture, 0, [0, 1], 1, radius * textureScale);
-            gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
-            gl.viewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
-            if (blendEnabled) gl.enable(gl.BLEND);
-            else gl.disable(gl.BLEND);
-            gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-            gl.blendEquation(gl.FUNC_ADD);
-            gl.deleteTexture(intermediate);
-            const blurred = {
-                canvas: { width: fullOutputW, height: fullOutputH },
-                webglTexture: resultTexture,
-                offsetX: -pad,
-                offsetY: -pad,
-                isBlurredTexture: true,
-                advance: shape.advance,
-                baselineOriginXEm: shape.baselineOriginXEm,
-                baselineOriginYEm: shape.baselineOriginYEm,
-                fontAscentEm: shape.fontAscentEm,
-                fontDescentEm: shape.fontDescentEm,
-                isColorGlyph: true
-            };
-            if (cache.size >= 24) {
-                const oldestKey = cache.keys().next().value;
-                const oldest = cache.get(oldestKey);
-                gl.deleteTexture(oldest.webglTexture);
-                cache.delete(oldestKey);
-            }
-            cache.set(key, blurred);
-            return blurred;
-        }
-
-        function getDilatedShape(shape, radiusRaw) {
-            const radius = Math.max(0, radiusRaw);
-            if (!(radius > 0)) return shape;
-            let cache = shapeDilateCache.get(shape);
-            if (!cache) {
-                cache = new Map();
-                shapeDilateCache.set(shape, cache);
-            }
-            const key = String(Math.round(radius * 4) / 4);
-            const cached = cache.get(key);
-            if (cached) return cached;
-            const pad = Math.ceil(radius) + 2;
-            const fullOutputW = shape.canvas.width + pad * 2;
-            const fullOutputH = shape.canvas.height + pad * 2;
-            const textureScale = Math.min(1, maxSide / fullOutputW, maxSide / fullOutputH);
-            const outputW = Math.max(1, Math.ceil(fullOutputW * textureScale));
-            const outputH = Math.max(1, Math.ceil(fullOutputH * textureScale));
-            const texture = gl.createTexture();
-            gl.bindTexture(gl.TEXTURE_2D, texture);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, outputW, outputH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-            const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
-            const previousViewport = gl.getParameter(gl.VIEWPORT);
-            const blendEnabled = gl.isEnabled(gl.BLEND);
-            gl.bindFramebuffer(gl.FRAMEBUFFER, imageBlurFramebuffer);
-            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-            gl.viewport(0, 0, outputW, outputH);
-            gl.disable(gl.BLEND);
-            gl.useProgram(shapeDilateProgram);
-            gl.bindVertexArray(quadVao);
-            gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D, getGlyphTexture(shape));
-            gl.uniform1i(shapeDilateUniforms.u_tex, 0);
-            gl.uniform2f(shapeDilateUniforms.u_sourceSize, shape.canvas.width, shape.canvas.height);
-            gl.uniform2f(shapeDilateUniforms.u_outputSize, outputW, outputH);
-            gl.uniform2f(shapeDilateUniforms.u_pad, pad * textureScale, pad * textureScale);
-            gl.uniform1f(shapeDilateUniforms.u_scale, textureScale);
-            gl.uniform1f(shapeDilateUniforms.u_radius, radius * textureScale);
-            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-            gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
-            gl.viewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
-            if (blendEnabled) gl.enable(gl.BLEND);
-            else gl.disable(gl.BLEND);
-            gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-            gl.blendEquation(gl.FUNC_ADD);
-            const dilated = {
-                canvas: { width: fullOutputW, height: fullOutputH },
-                webglTexture: texture,
-                offsetX: -pad,
-                offsetY: -pad,
-                advance: shape.advance,
-                baselineOriginXEm: shape.baselineOriginXEm,
-                baselineOriginYEm: shape.baselineOriginYEm,
-                fontAscentEm: shape.fontAscentEm,
-                fontDescentEm: shape.fontDescentEm,
-                isColorGlyph: false
-            };
-            if (cache.size >= 16) {
-                const oldestKey = cache.keys().next().value;
-                const oldest = cache.get(oldestKey);
-                gl.deleteTexture(oldest.webglTexture);
-                cache.delete(oldestKey);
-            }
-            cache.set(key, dilated);
-            return dilated;
-        }
-
-        function getMaskPatternTexture(maskTexture) {
-            let entry = maskPatternTextures.get(maskTexture.cacheKey);
-            if (entry && entry.canvas === maskTexture.canvas) return entry.texture;
-            if (maskPatternTextures.size >= 64 && !entry) {
-                const oldestKey = maskPatternTextures.keys().next().value;
-                const oldest = maskPatternTextures.get(oldestKey);
-                gl.deleteTexture(oldest.texture);
-                maskPatternTextures.delete(oldestKey);
-            }
-            const texture = (entry && entry.texture) || gl.createTexture();
-            gl.bindTexture(gl.TEXTURE_2D, texture);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, maskTexture.canvas);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
-            maskPatternTextures.set(maskTexture.cacheKey, { texture, canvas: maskTexture.canvas });
-            return texture;
-        }
-
-        return {
-            gl, canvas, outputCanvas, outputCtx, quadVao, maxSide,
-            renderRatio: 1,
-            offX: 0, offY: 0,
-            fx: null, fxX: 0, fxY: 0, fxW: 1, fxH: 1, fxShape: null,
-            effectProgram, effectUniforms,
-            effectFramebuffer: null, effectTexture: null, effectW: 0, effectH: 0,
-            effectActive: false, effectBlendMax: false,
-            glyphProgram, solidProgram, roundRectProgram, borderedRoundRectProgram, maskWipeProgram,
-            glyphUniforms, solidUniforms, roundRectUniforms, borderedRoundRectUniforms, maskWipeUniforms,
-            getGlyphTexture, evictGlyphTexture, getMaskPatternTexture, getBlurredShape, getDilatedShape
-        };
-    }
-
-    const maxOutputSide = 16384;
-    const maxOutputPixels = 16777216;
-
-    function maxRenderSide(comp) {
-        const side = Math.min(comp.maxSide, maxOutputSide);
-        const rendererMax = refreshRendererMaxTextureSize();
-        return rendererMax > 0 ? Math.min(side, rendererMax) : side;
-    }
-
-    function fitRenderScale(comp, docW, docH) {
-        const side = maxRenderSide(comp);
-        const fit = Math.min(
-            destScale,
-            side / docW,
-            side / docH,
-            Math.sqrt(maxOutputPixels / (docW * docH))
+        gl.bindFramebuffer(gl.FRAMEBUFFER, probeFramebuffer);
+        gl.framebufferTexture2D(
+          gl.FRAMEBUFFER,
+          gl.COLOR_ATTACHMENT0,
+          gl.TEXTURE_2D,
+          probeTexture,
+          0
         );
-        return fit > 0 && fit < destScale ? fit : destScale;
+        const complete =
+          gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.deleteFramebuffer(probeFramebuffer);
+        gl.deleteTexture(probeTexture);
+        return complete;
+      })();
+
+    const glyphTextures = new WeakMap();
+    const maskPatternTextures = new Map();
+    const imageBlurCache = new WeakMap();
+    const shapeDilateCache = new WeakMap();
+    const imageBlurFramebuffer = gl.createFramebuffer();
+
+    function getGlyphTexture(shape, forceUpload) {
+      const filter =
+        shape.isImage && !globalImageSmoothing ? gl.NEAREST : gl.LINEAR;
+      if (shape.webglTexture) {
+        gl.bindTexture(gl.TEXTURE_2D, shape.webglTexture);
+        if (shape.webglFilter !== filter) {
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+          shape.webglFilter = filter;
+        }
+        return shape.webglTexture;
+      }
+      let tex = glyphTextures.get(shape);
+      if (
+        !forceUpload &&
+        tex &&
+        tex.canvas === shape.canvas &&
+        tex.w === shape.canvas.width &&
+        tex.h === shape.canvas.height
+      ) {
+        gl.bindTexture(gl.TEXTURE_2D, tex.texture);
+        if (tex.filter !== filter) {
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+          tex.filter = filter;
+        }
+        return tex.texture;
+      }
+      if (!tex) {
+        tex = { texture: gl.createTexture() };
+        glyphTextures.set(shape, tex);
+      }
+      gl.bindTexture(gl.TEXTURE_2D, tex.texture);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        shape.canvas
+      );
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      tex.canvas = shape.canvas;
+      tex.w = shape.canvas.width;
+      tex.h = shape.canvas.height;
+      tex.filter = filter;
+      return tex.texture;
     }
 
-    function getGLCompositor() {
-        if (glCompositorFailed) return null;
-        if (glCompositorInstance) return glCompositorInstance;
-        const startTime = perfStart();
-        try {
-            glCompositorInstance = createGLCompositor();
-        } catch (e) {
-            glCompositorInstance = null;
-        }
-        if (!glCompositorInstance) glCompositorFailed = true;
-        perfEnd('gl.compositor.create', startTime);
-        return glCompositorInstance;
+    function evictGlyphTexture(shape) {
+      const tex = glyphTextures.get(shape);
+      if (tex) {
+        gl.deleteTexture(tex.texture);
+        glyphTextures.delete(shape);
+      }
+      const blurred = imageBlurCache.get(shape);
+      if (blurred) {
+        for (const entry of blurred.values())
+          gl.deleteTexture(entry.webglTexture);
+        imageBlurCache.delete(shape);
+      }
+      const dilated = shapeDilateCache.get(shape);
+      if (dilated) {
+        for (const entry of dilated.values())
+          gl.deleteTexture(entry.webglTexture);
+        shapeDilateCache.delete(shape);
+      }
     }
 
-    function hexToRgbaArray(color, alpha) {
-        let r = 0, g = 0, b = 0, a = alpha == null ? 1 : alpha;
-        if (typeof color === 'string' && color[0] === '#') {
-            const hex = color.slice(1);
-            if (hex.length === 3) {
-                r = parseInt(hex[0] + hex[0], 16) / 255;
-                g = parseInt(hex[1] + hex[1], 16) / 255;
-                b = parseInt(hex[2] + hex[2], 16) / 255;
-            } else if (hex.length === 6 || hex.length === 8) {
-                r = parseInt(hex.slice(0, 2), 16) / 255;
-                g = parseInt(hex.slice(2, 4), 16) / 255;
-                b = parseInt(hex.slice(4, 6), 16) / 255;
-                if (hex.length === 8) a *= parseInt(hex.slice(6, 8), 16) / 255;
-            }
-        } else if (typeof color === 'string') {
-            const m = color.match(/rgba?\(([^)]+)\)/);
-            if (m) {
-                const parts = m[1].split(',').map(s => parseFloat(s));
-                r = (parts[0] || 0) / 255;
-                g = (parts[1] || 0) / 255;
-                b = (parts[2] || 0) / 255;
-                if (parts.length > 3) a *= parts[3];
-            }
-        }
-        return [r * a, g * a, b * a, a];
+    function getBlurredShape(shape, blurPxRaw) {
+      const radius = quantizeBlurPx(blurPxRaw);
+      if (!(radius > 0)) return null;
+      let cache = imageBlurCache.get(shape);
+      if (!cache) {
+        cache = new Map();
+        imageBlurCache.set(shape, cache);
+      }
+      const key = String(radius);
+      const cached = cache.get(key);
+      if (cached) return cached;
+      const pad = Math.ceil(radius * 5) + 2;
+      const fullOutputW = shape.canvas.width + pad * 2;
+      const fullOutputH = shape.canvas.height + pad * 2;
+      const textureScale = Math.min(
+        1,
+        maxSide / fullOutputW,
+        maxSide / fullOutputH
+      );
+      const outputW = Math.max(1, Math.ceil(fullOutputW * textureScale));
+      const outputH = Math.max(1, Math.ceil(fullOutputH * textureScale));
+      const makeTexture = (width, height) => {
+        const texture = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        const internalFormat = useFloatBlurTargets ? gl.RGBA16F : gl.RGBA;
+        const type = useFloatBlurTargets ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          internalFormat,
+          width,
+          height,
+          0,
+          gl.RGBA,
+          type,
+          null
+        );
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        return texture;
+      };
+      const intermediate = makeTexture(outputW, outputH);
+      const resultTexture = makeTexture(outputW, outputH);
+      const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+      const previousViewport = gl.getParameter(gl.VIEWPORT);
+      const blendEnabled = gl.isEnabled(gl.BLEND);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, imageBlurFramebuffer);
+      gl.viewport(0, 0, outputW, outputH);
+      gl.disable(gl.BLEND);
+      gl.useProgram(imageBlurProgram);
+      gl.bindVertexArray(quadVao);
+      gl.uniform1i(imageBlurUniforms.u_tex, 0);
+      gl.uniform2f(imageBlurUniforms.u_outputSize, outputW, outputH);
+      gl.uniform1f(imageBlurUniforms.u_dither, useFloatBlurTargets ? 0 : 1);
+      const drawBlurPass = (
+        sourceTexture,
+        sourceW,
+        sourceH,
+        targetTexture,
+        padPx,
+        direction,
+        scale,
+        passRadius
+      ) => {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, imageBlurFramebuffer);
+        gl.framebufferTexture2D(
+          gl.FRAMEBUFFER,
+          gl.COLOR_ATTACHMENT0,
+          gl.TEXTURE_2D,
+          targetTexture,
+          0
+        );
+        gl.bindTexture(gl.TEXTURE_2D, sourceTexture);
+        gl.uniform2f(imageBlurUniforms.u_sourceSize, sourceW, sourceH);
+        gl.uniform2f(imageBlurUniforms.u_pad, padPx, padPx);
+        gl.uniform2f(imageBlurUniforms.u_direction, direction[0], direction[1]);
+        gl.uniform1f(imageBlurUniforms.u_scale, scale);
+        gl.uniform1f(imageBlurUniforms.u_radius, passRadius);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      };
+      drawBlurPass(
+        getGlyphTexture(shape),
+        shape.canvas.width,
+        shape.canvas.height,
+        intermediate,
+        pad * textureScale,
+        [1, 0],
+        textureScale,
+        radius * textureScale
+      );
+      drawBlurPass(
+        intermediate,
+        outputW,
+        outputH,
+        resultTexture,
+        0,
+        [0, 1],
+        1,
+        radius * textureScale
+      );
+      gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
+      gl.viewport(
+        previousViewport[0],
+        previousViewport[1],
+        previousViewport[2],
+        previousViewport[3]
+      );
+      if (blendEnabled) gl.enable(gl.BLEND);
+      else gl.disable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.blendEquation(gl.FUNC_ADD);
+      gl.deleteTexture(intermediate);
+      const blurred = {
+        canvas: { width: fullOutputW, height: fullOutputH },
+        webglTexture: resultTexture,
+        offsetX: -pad,
+        offsetY: -pad,
+        isBlurredTexture: true,
+        advance: shape.advance,
+        baselineOriginXEm: shape.baselineOriginXEm,
+        baselineOriginYEm: shape.baselineOriginYEm,
+        fontAscentEm: shape.fontAscentEm,
+        fontDescentEm: shape.fontDescentEm,
+        isColorGlyph: true,
+      };
+      if (cache.size >= 24) {
+        const oldestKey = cache.keys().next().value;
+        const oldest = cache.get(oldestKey);
+        gl.deleteTexture(oldest.webglTexture);
+        cache.delete(oldestKey);
+      }
+      cache.set(key, blurred);
+      return blurred;
     }
 
-    const emptyPerspectivePlanes = [];
-    const quadPerspectiveRects = new Float32Array(16);
-    const quadPerspectiveTransforms = new Float32Array(16);
+    function getDilatedShape(shape, radiusRaw) {
+      const radius = Math.max(0, radiusRaw);
+      if (!(radius > 0)) return shape;
+      let cache = shapeDilateCache.get(shape);
+      if (!cache) {
+        cache = new Map();
+        shapeDilateCache.set(shape, cache);
+      }
+      const key = String(Math.round(radius * 4) / 4);
+      const cached = cache.get(key);
+      if (cached) return cached;
+      const pad = Math.ceil(radius) + 2;
+      const fullOutputW = shape.canvas.width + pad * 2;
+      const fullOutputH = shape.canvas.height + pad * 2;
+      const textureScale = Math.min(
+        1,
+        maxSide / fullOutputW,
+        maxSide / fullOutputH
+      );
+      const outputW = Math.max(1, Math.ceil(fullOutputW * textureScale));
+      const outputH = Math.max(1, Math.ceil(fullOutputH * textureScale));
+      const texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA,
+        outputW,
+        outputH,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        null
+      );
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+      const previousViewport = gl.getParameter(gl.VIEWPORT);
+      const blendEnabled = gl.isEnabled(gl.BLEND);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, imageBlurFramebuffer);
+      gl.framebufferTexture2D(
+        gl.FRAMEBUFFER,
+        gl.COLOR_ATTACHMENT0,
+        gl.TEXTURE_2D,
+        texture,
+        0
+      );
+      gl.viewport(0, 0, outputW, outputH);
+      gl.disable(gl.BLEND);
+      gl.useProgram(shapeDilateProgram);
+      gl.bindVertexArray(quadVao);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, getGlyphTexture(shape));
+      gl.uniform1i(shapeDilateUniforms.u_tex, 0);
+      gl.uniform2f(
+        shapeDilateUniforms.u_sourceSize,
+        shape.canvas.width,
+        shape.canvas.height
+      );
+      gl.uniform2f(shapeDilateUniforms.u_outputSize, outputW, outputH);
+      gl.uniform2f(
+        shapeDilateUniforms.u_pad,
+        pad * textureScale,
+        pad * textureScale
+      );
+      gl.uniform1f(shapeDilateUniforms.u_scale, textureScale);
+      gl.uniform1f(shapeDilateUniforms.u_radius, radius * textureScale);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
+      gl.viewport(
+        previousViewport[0],
+        previousViewport[1],
+        previousViewport[2],
+        previousViewport[3]
+      );
+      if (blendEnabled) gl.enable(gl.BLEND);
+      else gl.disable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.blendEquation(gl.FUNC_ADD);
+      const dilated = {
+        canvas: { width: fullOutputW, height: fullOutputH },
+        webglTexture: texture,
+        offsetX: -pad,
+        offsetY: -pad,
+        advance: shape.advance,
+        baselineOriginXEm: shape.baselineOriginXEm,
+        baselineOriginYEm: shape.baselineOriginYEm,
+        fontAscentEm: shape.fontAscentEm,
+        fontDescentEm: shape.fontDescentEm,
+        isColorGlyph: false,
+      };
+      if (cache.size >= 16) {
+        const oldestKey = cache.keys().next().value;
+        const oldest = cache.get(oldestKey);
+        gl.deleteTexture(oldest.webglTexture);
+        cache.delete(oldestKey);
+      }
+      cache.set(key, dilated);
+      return dilated;
+    }
 
-    function drawGLQuad(comp, program, uniforms, originX, originY, w, h, pivotX, pivotY, rotation, scale, scaleX, scaleY) {
-        const gl = comp.gl;
-        const ratio = comp.renderRatio;
-        originX -= comp.offX;
-        originY -= comp.offY;
-        gl.useProgram(program);
-        gl.bindVertexArray(comp.quadVao);
-        gl.uniform2f(uniforms.u_canvasSize, gl.drawingBufferWidth, gl.drawingBufferHeight);
-        gl.uniform2f(uniforms.u_origin, originX * ratio, originY * ratio);
-        gl.uniform2f(uniforms.u_size, w * ratio * (scaleX || 1), h * ratio * (scaleY || 1));
-        gl.uniform2f(uniforms.u_pivot, pivotX * ratio, pivotY * ratio);
-        gl.uniform1f(uniforms.u_rotation, rotation || 0);
-        gl.uniform1f(uniforms.u_scale, scale == null ? 1 : scale);
-        gl.uniform2f(uniforms.u_globalScale, comp.globalScaleX || 1, comp.globalScaleY || 1);
-        const perspectivePlanes = comp.perspectivePlanes || emptyPerspectivePlanes;
-        const perspectiveRects = quadPerspectiveRects;
-        const perspectiveTransforms = quadPerspectiveTransforms;
-        const perspectiveCount = Math.min(4, perspectivePlanes.length);
-        if (perspectiveCount) {
-            perspectiveRects.fill(0);
-            perspectiveTransforms.fill(0);
-        }
+    function getMaskPatternTexture(maskTexture) {
+      let entry = maskPatternTextures.get(maskTexture.cacheKey);
+      if (entry && entry.canvas === maskTexture.canvas) return entry.texture;
+      if (maskPatternTextures.size >= 64 && !entry) {
+        const oldestKey = maskPatternTextures.keys().next().value;
+        const oldest = maskPatternTextures.get(oldestKey);
+        gl.deleteTexture(oldest.texture);
+        maskPatternTextures.delete(oldestKey);
+      }
+      const texture = (entry && entry.texture) || gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        maskTexture.canvas
+      );
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+      maskPatternTextures.set(maskTexture.cacheKey, {
+        texture,
+        canvas: maskTexture.canvas,
+      });
+      return texture;
+    }
+
+    return {
+      gl,
+      canvas,
+      quadVao,
+      maxSide,
+      renderRatio: 1,
+      offX: 0,
+      offY: 0,
+      fx: null,
+      fxX: 0,
+      fxY: 0,
+      fxW: 1,
+      fxH: 1,
+      fxShape: null,
+      effectProgram,
+      effectUniforms,
+      effectFramebuffer: null,
+      effectTexture: null,
+      effectW: 0,
+      effectH: 0,
+      effectActive: false,
+      effectBlendMax: false,
+      glyphProgram,
+      solidProgram,
+      roundRectProgram,
+      borderedRoundRectProgram,
+      maskWipeProgram,
+      glyphUniforms,
+      solidUniforms,
+      roundRectUniforms,
+      borderedRoundRectUniforms,
+      maskWipeUniforms,
+      getGlyphTexture,
+      evictGlyphTexture,
+      getMaskPatternTexture,
+      getBlurredShape,
+      getDilatedShape,
+    };
+  }
+
+  const maxOutputSide = 16384;
+  const maxOutputPixels = 16777216;
+
+  function maxRenderSide(comp) {
+    const side = Math.min(comp.maxSide, maxOutputSide);
+    const rendererMax = refreshRendererMaxTextureSize();
+    return rendererMax > 0 ? Math.min(side, rendererMax) : side;
+  }
+
+  function fitRenderScale(comp, docW, docH) {
+    const side = maxRenderSide(comp);
+    const fit = Math.min(
+      destScale,
+      side / docW,
+      side / docH,
+      Math.sqrt(maxOutputPixels / (docW * docH))
+    );
+    return fit > 0 && fit < destScale ? fit : destScale;
+  }
+
+  function getGLCompositor() {
+    if (glCompositorFailed) return null;
+    if (glCompositorInstance) return glCompositorInstance;
+    const startTime = perfStart();
+    try {
+      glCompositorInstance = createGLCompositor();
+    } catch (e) {
+      glCompositorInstance = null;
+    }
+    if (!glCompositorInstance) glCompositorFailed = true;
+    perfEnd("gl.compositor.create", startTime);
+    return glCompositorInstance;
+  }
+
+  function hexToRgbaArray(color, alpha) {
+    let r = 0,
+      g = 0,
+      b = 0,
+      a = alpha == null ? 1 : alpha;
+    if (typeof color === "string" && color[0] === "#") {
+      const hex = color.slice(1);
+      if (hex.length === 3) {
+        r = parseInt(hex[0] + hex[0], 16) / 255;
+        g = parseInt(hex[1] + hex[1], 16) / 255;
+        b = parseInt(hex[2] + hex[2], 16) / 255;
+      } else if (hex.length === 6 || hex.length === 8) {
+        r = parseInt(hex.slice(0, 2), 16) / 255;
+        g = parseInt(hex.slice(2, 4), 16) / 255;
+        b = parseInt(hex.slice(4, 6), 16) / 255;
+        if (hex.length === 8) a *= parseInt(hex.slice(6, 8), 16) / 255;
+      }
+    } else if (typeof color === "string") {
+      const m = color.match(/rgba?\(([^)]+)\)/);
+      if (m) {
+        const parts = m[1].split(",").map((s) => parseFloat(s));
+        r = (parts[0] || 0) / 255;
+        g = (parts[1] || 0) / 255;
+        b = (parts[2] || 0) / 255;
+        if (parts.length > 3) a *= parts[3];
+      }
+    }
+    return [r * a, g * a, b * a, a];
+  }
+
+  const emptyPerspectivePlanes = [];
+  const quadPerspectiveRects = new Float32Array(16);
+  const quadPerspectiveTransforms = new Float32Array(16);
+
+  function drawGLQuad(
+    comp,
+    program,
+    uniforms,
+    originX,
+    originY,
+    w,
+    h,
+    pivotX,
+    pivotY,
+    rotation,
+    scale,
+    scaleX,
+    scaleY
+  ) {
+    const gl = comp.gl;
+    const ratio = comp.renderRatio;
+    originX -= comp.offX;
+    originY -= comp.offY;
+    gl.useProgram(program);
+    gl.bindVertexArray(comp.quadVao);
+    gl.uniform2f(
+      uniforms.u_canvasSize,
+      gl.drawingBufferWidth,
+      gl.drawingBufferHeight
+    );
+    gl.uniform2f(uniforms.u_origin, originX * ratio, originY * ratio);
+    gl.uniform2f(
+      uniforms.u_size,
+      w * ratio * (scaleX || 1),
+      h * ratio * (scaleY || 1)
+    );
+    gl.uniform2f(uniforms.u_pivot, pivotX * ratio, pivotY * ratio);
+    gl.uniform1f(uniforms.u_rotation, rotation || 0);
+    gl.uniform1f(uniforms.u_scale, scale == null ? 1 : scale);
+    gl.uniform2f(
+      uniforms.u_globalScale,
+      comp.globalScaleX || 1,
+      comp.globalScaleY || 1
+    );
+    const perspectivePlanes = comp.perspectivePlanes || emptyPerspectivePlanes;
+    const perspectiveRects = quadPerspectiveRects;
+    const perspectiveTransforms = quadPerspectiveTransforms;
+    const perspectiveCount = Math.min(4, perspectivePlanes.length);
+    if (perspectiveCount) {
+      perspectiveRects.fill(0);
+      perspectiveTransforms.fill(0);
+    }
+    for (let i = 0; i < perspectiveCount; i++) {
+      const plane = perspectivePlanes[i];
+      perspectiveRects[i * 4] = (plane.minX - comp.offX) * ratio;
+      perspectiveRects[i * 4 + 1] = (plane.minY - comp.offY) * ratio;
+      perspectiveRects[i * 4 + 2] = (plane.maxX - plane.minX) * ratio;
+      perspectiveRects[i * 4 + 3] = (plane.maxY - plane.minY) * ratio;
+      perspectiveTransforms[i * 4] = clampRange(
+        plane.perspective.scaleStrength,
+        0,
+        0.85
+      );
+      perspectiveTransforms[i * 4 + 1] =
+        plane.perspective.x * destScale * ratio;
+      perspectiveTransforms[i * 4 + 2] =
+        -plane.perspective.y * destScale * ratio;
+      perspectiveTransforms[i * 4 + 3] =
+        (-plane.perspective.rotation * Math.PI) / 180;
+    }
+    gl.uniform1i(uniforms.u_perspectiveCount, perspectiveCount);
+    gl.uniform4fv(uniforms["u_perspectiveRect[0]"], perspectiveRects);
+    gl.uniform4fv(uniforms["u_perspectiveTransform[0]"], perspectiveTransforms);
+    const bounds = comp.bounds;
+    if (bounds) {
+      const quadRotation = rotation || 0;
+      const quadScale = scale == null ? 1 : scale;
+      const cos = Math.cos(quadRotation);
+      const sin = Math.sin(quadRotation);
+      for (let corner = 0; corner < 4; corner++) {
+        const relX = (corner & 1 ? w * (scaleX || 1) : 0) - pivotX;
+        const relY = (corner & 2 ? h * (scaleY || 1) : 0) - pivotY;
+        let x = originX + pivotX + (relX * cos - relY * sin) * quadScale;
+        let y = originY + pivotY + (relX * sin + relY * cos) * quadScale;
         for (let i = 0; i < perspectiveCount; i++) {
-            const plane = perspectivePlanes[i];
-            perspectiveRects[i * 4] = (plane.minX - comp.offX) * ratio;
-            perspectiveRects[i * 4 + 1] = (plane.minY - comp.offY) * ratio;
-            perspectiveRects[i * 4 + 2] = (plane.maxX - plane.minX) * ratio;
-            perspectiveRects[i * 4 + 3] = (plane.maxY - plane.minY) * ratio;
-            perspectiveTransforms[i * 4] = clampRange(plane.perspective.scaleStrength, 0, 0.85);
-            perspectiveTransforms[i * 4 + 1] = plane.perspective.x * destScale * ratio;
-            perspectiveTransforms[i * 4 + 2] = -plane.perspective.y * destScale * ratio;
-            perspectiveTransforms[i * 4 + 3] = -plane.perspective.rotation * Math.PI / 180;
+          const plane = perspectivePlanes[i];
+          const rectX = plane.minX - comp.offX;
+          const rectY = plane.minY - comp.offY;
+          const rectW = plane.maxX - plane.minX;
+          const rectH = plane.maxY - plane.minY;
+          let qx = (x - rectX) / rectW;
+          let qy = (y - rectY) / rectH;
+          if (qx < -0.02 || qx > 1.02 || qy < -0.02 || qy > 1.02) continue;
+          qx -= 0.5;
+          qy -= 0.5;
+          const planeRotation = (-plane.perspective.rotation * Math.PI) / 180;
+          const planeCos = Math.cos(planeRotation);
+          const planeSin = Math.sin(planeRotation);
+          const rotatedX =
+            qx * planeCos -
+            qy * planeSin +
+            0.5 +
+            (plane.perspective.x * destScale) / rectW;
+          const rotatedY =
+            qx * planeSin +
+            qy * planeCos +
+            0.5 -
+            (plane.perspective.y * destScale) / rectH;
+          const depth = clampRange(plane.perspective.scaleStrength, 0, 0.85);
+          const denominator = 1 + depth * rotatedX;
+          if (denominator <= 0.02) continue;
+          x = rectX + (rotatedX / denominator) * rectW;
+          y = rectY + ((rotatedY + depth * rotatedX) / denominator) * rectH;
         }
-        gl.uniform1i(uniforms.u_perspectiveCount, perspectiveCount);
-        gl.uniform4fv(uniforms['u_perspectiveRect[0]'], perspectiveRects);
-        gl.uniform4fv(uniforms['u_perspectiveTransform[0]'], perspectiveTransforms);
-        const bounds = comp.bounds;
-        if (bounds) {
-            const quadRotation = rotation || 0;
-            const quadScale = scale == null ? 1 : scale;
-            const cos = Math.cos(quadRotation);
-            const sin = Math.sin(quadRotation);
-            for (let corner = 0; corner < 4; corner++) {
-                const relX = (corner & 1 ? w * (scaleX || 1) : 0) - pivotX;
-                const relY = (corner & 2 ? h * (scaleY || 1) : 0) - pivotY;
-                let x = originX + pivotX + (relX * cos - relY * sin) * quadScale;
-                let y = originY + pivotY + (relX * sin + relY * cos) * quadScale;
-                for (let i = 0; i < perspectiveCount; i++) {
-                    const plane = perspectivePlanes[i];
-                    const rectX = plane.minX - comp.offX;
-                    const rectY = plane.minY - comp.offY;
-                    const rectW = plane.maxX - plane.minX;
-                    const rectH = plane.maxY - plane.minY;
-                    let qx = (x - rectX) / rectW;
-                    let qy = (y - rectY) / rectH;
-                    if (qx < -0.02 || qx > 1.02 || qy < -0.02 || qy > 1.02) continue;
-                    qx -= 0.5;
-                    qy -= 0.5;
-                    const planeRotation = -plane.perspective.rotation * Math.PI / 180;
-                    const planeCos = Math.cos(planeRotation);
-                    const planeSin = Math.sin(planeRotation);
-                    const rotatedX = qx * planeCos - qy * planeSin + 0.5 + plane.perspective.x * destScale / rectW;
-                    const rotatedY = qx * planeSin + qy * planeCos + 0.5 - plane.perspective.y * destScale / rectH;
-                    const depth = clampRange(plane.perspective.scaleStrength, 0, 0.85);
-                    const denominator = 1 + depth * rotatedX;
-                    if (denominator <= 0.02) continue;
-                    x = rectX + rotatedX / denominator * rectW;
-                    y = rectY + (rotatedY + depth * rotatedX) / denominator * rectH;
-                }
-                if (x < bounds.minX) bounds.minX = x;
-                if (x > bounds.maxX) bounds.maxX = x;
-                if (y < bounds.minY) bounds.minY = y;
-                if (y > bounds.maxY) bounds.maxY = y;
-            }
-        }
+        if (x < bounds.minX) bounds.minX = x;
+        if (x > bounds.maxX) bounds.maxX = x;
+        if (y < bounds.minY) bounds.minY = y;
+        if (y > bounds.maxY) bounds.maxY = y;
+      }
+    }
+  }
+
+  function setFxUniforms(comp, uni, quadX, quadY, quadW, quadH) {
+    const gl = comp.gl;
+    const fx = comp.fx;
+    if (!fx) {
+      if (uni.fxActive !== false) {
+        gl.uniform1i(uni.u_fx, 0);
+        uni.fxActive = false;
+      }
+      return;
+    }
+    uni.fxActive = true;
+    gl.uniform1i(uni.u_fx, fx.mask);
+    gl.uniform2f(uni.u_fxA, quadW / comp.fxW, quadH / comp.fxH);
+    gl.uniform2f(
+      uni.u_fxB,
+      (quadX - comp.fxX) / comp.fxW,
+      (quadY - comp.fxY) / comp.fxH
+    );
+    gl.uniform2f(uni.u_fxSkin, comp.fxW / destScale, comp.fxH / destScale);
+    gl.uniform4f(uni.u_fxGeo, fx.mosaic, fx.pixelate, fx.whirl, fx.fisheye);
+    gl.uniform4f(uni.u_fxCol, fx.hue, fx.brightness, fx.saturation, fx.opaque);
+    gl.uniform3f(uni.u_fxRgb, fx.red, fx.green, fx.blue);
+  }
+
+  function useItemFx(comp, item) {
+    const fx = item.fx;
+    comp.fx = fx;
+    comp.perspectivePlanes = item.perspectivePlanes || null;
+    if (!fx) return;
+    comp.fxX = item.drawXPx;
+    comp.fxY = item.drawYPx;
+    comp.fxW = item.shape.canvas.width;
+    comp.fxH = item.shape.canvas.height;
+    comp.fxShape = item.shape;
+  }
+
+  function glDrawLineSegment(comp, x1, x2, y, lineWidth, color, alpha) {
+    if (!comp.fx) {
+      glDrawSolidRect(comp, (x1 + x2) / 2, y, x2 - x1, lineWidth, color, alpha);
+      return;
+    }
+    const gl = comp.gl;
+    const uni = comp.glyphUniforms;
+    const w = comp.fxW;
+    const h = comp.fxH;
+    drawGLQuad(
+      comp,
+      comp.glyphProgram,
+      uni,
+      comp.fxX,
+      comp.fxY,
+      w,
+      h,
+      w / 2,
+      h / 2,
+      0,
+      1
+    );
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, comp.getGlyphTexture(comp.fxShape));
+    gl.uniform1i(uni.u_tex, 0);
+    gl.uniform1f(uni.u_alpha, alpha == null ? 1 : alpha);
+    gl.uniform1i(uni.u_mode, 3);
+    gl.uniform4fv(uni.u_tint, hexToRgbaArray(color, 1));
+    gl.uniform4f(
+      uni.u_fxRect,
+      (x1 - comp.fxX) / w,
+      (y - lineWidth / 2 - comp.fxY) / h,
+      (x2 - comp.fxX) / w,
+      (y + lineWidth / 2 - comp.fxY) / h
+    );
+    setFxUniforms(comp, uni, comp.fxX, comp.fxY, w, h);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  function glDrawGlyph(
+    comp,
+    shape,
+    drawX,
+    drawY,
+    tintColor,
+    alpha,
+    rotationRad,
+    scaleAmt,
+    gradient,
+    gradSpan,
+    passthrough,
+    pivotOverrideX,
+    pivotOverrideY,
+    scaleX,
+    scaleY
+  ) {
+    const gl = comp.gl;
+    const w = shape.canvas.width;
+    const h = shape.canvas.height;
+    const uni = comp.glyphUniforms;
+    const pivotX = pivotOverrideX != null ? pivotOverrideX - drawX : w / 2;
+    const pivotY = pivotOverrideY != null ? pivotOverrideY - drawY : h / 2;
+    drawGLQuad(
+      comp,
+      comp.glyphProgram,
+      uni,
+      drawX,
+      drawY,
+      w,
+      h,
+      pivotX,
+      pivotY,
+      rotationRad,
+      scaleAmt,
+      scaleX,
+      scaleY
+    );
+    const forceUpload = false;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, comp.getGlyphTexture(shape, forceUpload));
+    gl.uniform1i(uni.u_tex, 0);
+    gl.uniform1f(uni.u_alpha, alpha);
+    gl.uniform1f(uni.u_dither, shape.isBlurredTexture ? 1 / 255 : 0);
+    setFxUniforms(comp, uni, drawX, drawY, w, h);
+
+    if (passthrough) {
+      gl.uniform1i(uni.u_mode, 2);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      return;
     }
 
-    function setFxUniforms(comp, uni, quadX, quadY, quadW, quadH) {
-        const gl = comp.gl;
-        const fx = comp.fx;
-        if (!fx) {
-            if (uni.fxActive !== false) {
-                gl.uniform1i(uni.u_fx, 0);
-                uni.fxActive = false;
-            }
-            return;
-        }
-        uni.fxActive = true;
-        gl.uniform1i(uni.u_fx, fx.mask);
-        gl.uniform2f(uni.u_fxA, quadW / comp.fxW, quadH / comp.fxH);
-        gl.uniform2f(uni.u_fxB, (quadX - comp.fxX) / comp.fxW, (quadY - comp.fxY) / comp.fxH);
-        gl.uniform2f(uni.u_fxSkin, comp.fxW / destScale, comp.fxH / destScale);
-        gl.uniform4f(uni.u_fxGeo, fx.mosaic, fx.pixelate, fx.whirl, fx.fisheye);
-        gl.uniform4f(uni.u_fxCol, fx.hue, fx.brightness, fx.saturation, fx.opaque);
-        gl.uniform3f(uni.u_fxRgb, fx.red, fx.green, fx.blue);
-    }
+    if (gradient && gradSpan) {
+      gl.uniform1i(uni.u_mode, 1);
+      const colors = gradient.colors;
+      const flat = new Float32Array(8 * 4);
+      for (let i = 0; i < Math.min(colors.length, 8); i++) {
+        const c = hexToRgbaArray(colors[i], 1);
+        flat[i * 4] = c[0];
+        flat[i * 4 + 1] = c[1];
+        flat[i * 4 + 2] = c[2];
+        flat[i * 4 + 3] = c[3];
+      }
+      gl.uniform4fv(uni.u_gradStopsBase, flat);
+      gl.uniform1i(uni.u_gradCount, Math.max(1, Math.min(colors.length, 8)));
+      gl.uniform2f(uni.u_gradLocalOrigin, drawX, drawY);
+      gl.uniform2f(uni.u_gradGlyphSize, w, h);
 
-    function useItemFx(comp, item) {
-        const fx = item.fx;
-        comp.fx = fx;
-        comp.perspectivePlanes = item.perspectivePlanes || null;
-        if (!fx) return;
-        comp.fxX = item.drawXPx;
-        comp.fxY = item.drawYPx;
-        comp.fxW = item.shape.canvas.width;
-        comp.fxH = item.shape.canvas.height;
-        comp.fxShape = item.shape;
-    }
-
-    function glDrawLineSegment(comp, x1, x2, y, lineWidth, color, alpha) {
-        if (!comp.fx) {
-            glDrawSolidRect(comp, (x1 + x2) / 2, y, x2 - x1, lineWidth, color, alpha);
-            return;
-        }
-        const gl = comp.gl;
-        const uni = comp.glyphUniforms;
-        const w = comp.fxW;
-        const h = comp.fxH;
-        drawGLQuad(comp, comp.glyphProgram, uni, comp.fxX, comp.fxY, w, h, w / 2, h / 2, 0, 1);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, comp.getGlyphTexture(comp.fxShape));
-        gl.uniform1i(uni.u_tex, 0);
-        gl.uniform1f(uni.u_alpha, alpha == null ? 1 : alpha);
-        gl.uniform1i(uni.u_mode, 3);
-        gl.uniform4fv(uni.u_tint, hexToRgbaArray(color, 1));
-        gl.uniform4f(
-            uni.u_fxRect,
-            (x1 - comp.fxX) / w, (y - lineWidth / 2 - comp.fxY) / h,
-            (x2 - comp.fxX) / w, (y + lineWidth / 2 - comp.fxY) / h
+      const type = gradient.type || "linear";
+      const spanW = gradSpan.spanW;
+      const spanH = gradSpan.spanH;
+      const cx = drawX + spanW / 2 - (gradSpan.localOffsetXPx || 0);
+      const cy = drawY + spanH / 2 - (gradSpan.localOffsetYPx || 0);
+      if (type === "radial") {
+        gl.uniform1i(uni.u_gradType, 1);
+        gl.uniform2f(uni.u_gradCenter, cx, cy);
+        gl.uniform1f(
+          uni.u_gradRadius,
+          Math.max(1, Math.sqrt(spanW * spanW + spanH * spanH) / 2)
         );
-        setFxUniforms(comp, uni, comp.fxX, comp.fxY, w, h);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    }
-
-    function glDrawGlyph(comp, shape, drawX, drawY, tintColor, alpha, rotationRad, scaleAmt, gradient, gradSpan, passthrough, pivotOverrideX, pivotOverrideY, scaleX, scaleY) {
-        const gl = comp.gl;
-        const w = shape.canvas.width;
-        const h = shape.canvas.height;
-        const uni = comp.glyphUniforms;
-        const pivotX = pivotOverrideX != null ? pivotOverrideX - drawX : w / 2;
-        const pivotY = pivotOverrideY != null ? pivotOverrideY - drawY : h / 2;
-        drawGLQuad(comp, comp.glyphProgram, uni, drawX, drawY, w, h, pivotX, pivotY, rotationRad, scaleAmt, scaleX, scaleY);
-        const forceUpload = false;
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, comp.getGlyphTexture(shape, forceUpload));
-        gl.uniform1i(uni.u_tex, 0);
-        gl.uniform1f(uni.u_alpha, alpha);
-        gl.uniform1f(uni.u_dither, shape.isBlurredTexture ? 1 / 255 : 0);
-        setFxUniforms(comp, uni, drawX, drawY, w, h);
-
-        if (passthrough) {
-            gl.uniform1i(uni.u_mode, 2);
-            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-            return;
-        }
-
-        if (gradient && gradSpan) {
-            gl.uniform1i(uni.u_mode, 1);
-            const colors = gradient.colors;
-            const flat = new Float32Array(8 * 4);
-            for (let i = 0; i < Math.min(colors.length, 8); i++) {
-                const c = hexToRgbaArray(colors[i], 1);
-                flat[i * 4] = c[0];
-                flat[i * 4 + 1] = c[1];
-                flat[i * 4 + 2] = c[2];
-                flat[i * 4 + 3] = c[3];
-            }
-            gl.uniform4fv(uni.u_gradStopsBase, flat);
-            gl.uniform1i(uni.u_gradCount, Math.max(1, Math.min(colors.length, 8)));
-            gl.uniform2f(uni.u_gradLocalOrigin, drawX, drawY);
-            gl.uniform2f(uni.u_gradGlyphSize, w, h);
-
-            const type = gradient.type || 'linear';
-            const spanW = gradSpan.spanW;
-            const spanH = gradSpan.spanH;
-            const cx = drawX + spanW / 2 - (gradSpan.localOffsetXPx || 0);
-            const cy = drawY + spanH / 2 - (gradSpan.localOffsetYPx || 0);
-            if (type === 'radial') {
-                gl.uniform1i(uni.u_gradType, 1);
-                gl.uniform2f(uni.u_gradCenter, cx, cy);
-                gl.uniform1f(uni.u_gradRadius, Math.max(1, Math.sqrt(spanW * spanW + spanH * spanH) / 2));
-            } else if (type === 'conic') {
-                gl.uniform1i(uni.u_gradType, 2);
-                gl.uniform2f(uni.u_gradCenter, cx, cy);
-                gl.uniform1f(uni.u_gradStartAngle, (gradient.angle || 0) * Math.PI / 180);
-            } else {
-                gl.uniform1i(uni.u_gradType, 0);
-                const angleRad = (gradient.angle || 0) * Math.PI / 180;
-                const dx = Math.cos(angleRad);
-                const dy = Math.sin(angleRad);
-                const halfW = spanW / 2;
-                const halfH = spanH / 2;
-                const half = Math.abs(dx) * halfW + Math.abs(dy) * halfH;
-                gl.uniform2f(uni.u_gradAxis0, cx - dx * half, cy - dy * half);
-                gl.uniform2f(uni.u_gradAxis1, cx + dx * half, cy + dy * half);
-            }
-        } else {
-            gl.uniform1i(uni.u_mode, 0);
-            gl.uniform4fv(uni.u_tint, hexToRgbaArray(tintColor, 1));
-        }
-
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    }
-
-    function beginEffectLayer(comp, width, height) {
-        const gl = comp.gl;
-        if (!comp.effectFramebuffer) {
-            comp.effectFramebuffer = gl.createFramebuffer();
-            comp.effectTexture = gl.createTexture();
-        }
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, comp.effectTexture);
-        if (comp.effectW !== width || comp.effectH !== height) {
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-            comp.effectW = width;
-            comp.effectH = height;
-        }
-        gl.bindFramebuffer(gl.FRAMEBUFFER, comp.effectFramebuffer);
-        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, comp.effectTexture, 0);
-        gl.bindTexture(gl.TEXTURE_2D, null);
-        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-            return false;
-        }
-        gl.clearColor(0, 0, 0, 0);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-        gl.blendEquation(gl.FUNC_ADD);
-        comp.effectActive = true;
-        comp.effectBlendMax = false;
-        return true;
-    }
-
-    function endEffectLayer(comp, buffered) {
-        if (!buffered) return;
-        const gl = comp.gl;
-        comp.effectActive = false;
-        comp.effectBlendMax = false;
-        gl.blendEquation(gl.FUNC_ADD);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        const savedBounds = comp.bounds;
-        const savedPerspectivePlanes = comp.perspectivePlanes;
-        comp.bounds = null;
-        comp.perspectivePlanes = null;
-        const ratio = comp.renderRatio;
-        drawGLQuad(comp, comp.effectProgram, comp.effectUniforms, comp.offX, comp.offY, comp.effectW / ratio, comp.effectH / ratio, 0, 0, 0, 1);
-        comp.bounds = savedBounds;
-        comp.perspectivePlanes = savedPerspectivePlanes;
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, comp.effectTexture);
-        gl.uniform1i(comp.effectUniforms.u_tex, 0);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-        gl.bindTexture(gl.TEXTURE_2D, null);
-    }
-
-    function setEffectBlend(comp, alpha) {
-        if (!comp.effectActive) return;
-        const useMax = alpha < 0.999;
-        if (comp.effectBlendMax === useMax) return;
-        comp.effectBlendMax = useMax;
-        comp.gl.blendEquation(useMax ? comp.gl.MAX : comp.gl.FUNC_ADD);
-    }
-
-    function effectLayerAlpha(settings, opAlpha) {
-        return opAlpha * clampPercentToUnit(Scratch.Cast.toNumber(settings.opacity));
-    }
-
-    function drawEffectLayer(comp, items, start, end, key, pixelW, pixelH, drawItem) {
-        let count = 0;
-        let translucent = false;
-        for (let i = start; i < end; i++) {
-            const settings = items[i][key];
-            if (!settings) continue;
-            count++;
-            if (effectLayerAlpha(settings, items[i].opAlpha) < 0.999) translucent = true;
-        }
-        if (!count) return;
-        const buffered = translucent && beginEffectLayer(comp, pixelW, pixelH);
-        for (let i = start; i < end; i++) {
-            if (items[i][key]) drawItem(items[i]);
-        }
-        endEffectLayer(comp, buffered);
-    }
-
-    function drawGlyphShadow(comp, shape, shadowSettings, drawXPx, drawYPx, opAlpha, rotationRad, scaleAmt, scaleX, scaleY, extraBlurPx) {
-        const shadowBlurPx = Math.max(0, Scratch.Cast.toNumber(shadowSettings.blur)) * destScale;
-        const shadowOffsetXPx = Scratch.Cast.toNumber(shadowSettings.offsetX) * destScale;
-        const shadowOffsetYPx = Scratch.Cast.toNumber(shadowSettings.offsetY) * destScale;
-        const shadowAlpha = opAlpha * clampPercentToUnit(Scratch.Cast.toNumber(shadowSettings.opacity));
-        setEffectBlend(comp, shadowAlpha);
-        const blurRadius = shadowBlurPx + Math.max(0, extraBlurPx || 0);
-        const shadowBitmap = blurRadius > 0 ? comp.getBlurredShape(shape, blurRadius) : shape;
-        const blurOffsetX = shadowBitmap.offsetX || 0;
-        const blurOffsetY = shadowBitmap.offsetY || 0;
-        glDrawGlyph(
-            comp, shadowBitmap,
-            drawXPx + blurOffsetX * scaleX + shadowOffsetXPx,
-            drawYPx + blurOffsetY * scaleY + shadowOffsetYPx,
-            shadowSettings.color, shadowAlpha, rotationRad, scaleAmt, null, null, false,
-            drawXPx + shape.canvas.width / 2, drawYPx + shape.canvas.height / 2, scaleX, scaleY
+      } else if (type === "conic") {
+        gl.uniform1i(uni.u_gradType, 2);
+        gl.uniform2f(uni.u_gradCenter, cx, cy);
+        gl.uniform1f(
+          uni.u_gradStartAngle,
+          ((gradient.angle || 0) * Math.PI) / 180
         );
+      } else {
+        gl.uniform1i(uni.u_gradType, 0);
+        const angleRad = ((gradient.angle || 0) * Math.PI) / 180;
+        const dx = Math.cos(angleRad);
+        const dy = Math.sin(angleRad);
+        const halfW = spanW / 2;
+        const halfH = spanH / 2;
+        const half = Math.abs(dx) * halfW + Math.abs(dy) * halfH;
+        gl.uniform2f(uni.u_gradAxis0, cx - dx * half, cy - dy * half);
+        gl.uniform2f(uni.u_gradAxis1, cx + dx * half, cy + dy * half);
+      }
+    } else {
+      gl.uniform1i(uni.u_mode, 0);
+      gl.uniform4fv(uni.u_tint, hexToRgbaArray(tintColor, 1));
     }
 
-    function drawGlyphBorder(comp, shape, borderSettings, drawXPx, drawYPx, opAlpha, rotationRad, scaleAmt, hasRotation, hasScale, scaleX, scaleY, extraBlurPx) {
-        const borderAlpha = opAlpha * clampPercentToUnit(Scratch.Cast.toNumber(borderSettings.opacity));
-        const borderSize = Math.max(0, Scratch.Cast.toNumber(borderSettings.size)) * destScale;
-        const borderShape = comp.getDilatedShape(shape, borderSize) || shape;
-        let borderDrawX = drawXPx + (borderShape.offsetX || 0) * scaleX;
-        let borderDrawY = drawYPx + (borderShape.offsetY || 0) * scaleY;
-        let bitmap = borderShape;
-        if (extraBlurPx > 0) {
-            const blurred = comp.getBlurredShape(borderShape, extraBlurPx);
-            if (blurred) {
-                bitmap = blurred;
-                borderDrawX += blurred.offsetX * scaleX;
-                borderDrawY += blurred.offsetY * scaleY;
-            }
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  function beginEffectLayer(comp, width, height) {
+    const gl = comp.gl;
+    if (!comp.effectFramebuffer) {
+      comp.effectFramebuffer = gl.createFramebuffer();
+      comp.effectTexture = gl.createTexture();
+    }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, comp.effectTexture);
+    if (comp.effectW !== width || comp.effectH !== height) {
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA,
+        width,
+        height,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        null
+      );
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      comp.effectW = width;
+      comp.effectH = height;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, comp.effectFramebuffer);
+    gl.framebufferTexture2D(
+      gl.FRAMEBUFFER,
+      gl.COLOR_ATTACHMENT0,
+      gl.TEXTURE_2D,
+      comp.effectTexture,
+      0
+    );
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return false;
+    }
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.blendEquation(gl.FUNC_ADD);
+    comp.effectActive = true;
+    comp.effectBlendMax = false;
+    return true;
+  }
+
+  function endEffectLayer(comp, buffered) {
+    if (!buffered) return;
+    const gl = comp.gl;
+    comp.effectActive = false;
+    comp.effectBlendMax = false;
+    gl.blendEquation(gl.FUNC_ADD);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const savedBounds = comp.bounds;
+    const savedPerspectivePlanes = comp.perspectivePlanes;
+    comp.bounds = null;
+    comp.perspectivePlanes = null;
+    const ratio = comp.renderRatio;
+    drawGLQuad(
+      comp,
+      comp.effectProgram,
+      comp.effectUniforms,
+      comp.offX,
+      comp.offY,
+      comp.effectW / ratio,
+      comp.effectH / ratio,
+      0,
+      0,
+      0,
+      1
+    );
+    comp.bounds = savedBounds;
+    comp.perspectivePlanes = savedPerspectivePlanes;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, comp.effectTexture);
+    gl.uniform1i(comp.effectUniforms.u_tex, 0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  function setEffectBlend(comp, alpha) {
+    if (!comp.effectActive) return;
+    const useMax = alpha < 0.999;
+    if (comp.effectBlendMax === useMax) return;
+    comp.effectBlendMax = useMax;
+    comp.gl.blendEquation(useMax ? comp.gl.MAX : comp.gl.FUNC_ADD);
+  }
+
+  function effectLayerAlpha(settings, opAlpha) {
+    return (
+      opAlpha * clampPercentToUnit(Scratch.Cast.toNumber(settings.opacity))
+    );
+  }
+
+  function drawEffectLayer(
+    comp,
+    items,
+    start,
+    end,
+    key,
+    pixelW,
+    pixelH,
+    drawItem
+  ) {
+    let count = 0;
+    let translucent = false;
+    for (let i = start; i < end; i++) {
+      const settings = items[i][key];
+      if (!settings) continue;
+      count++;
+      if (effectLayerAlpha(settings, items[i].opAlpha) < 0.999)
+        translucent = true;
+    }
+    if (!count) return;
+    const buffered = translucent && beginEffectLayer(comp, pixelW, pixelH);
+    for (let i = start; i < end; i++) {
+      if (items[i][key]) drawItem(items[i]);
+    }
+    endEffectLayer(comp, buffered);
+  }
+
+  function drawGlyphShadow(
+    comp,
+    shape,
+    shadowSettings,
+    drawXPx,
+    drawYPx,
+    opAlpha,
+    rotationRad,
+    scaleAmt,
+    scaleX,
+    scaleY,
+    extraBlurPx
+  ) {
+    const shadowBlurPx =
+      Math.max(0, Scratch.Cast.toNumber(shadowSettings.blur)) * destScale;
+    const shadowOffsetXPx =
+      Scratch.Cast.toNumber(shadowSettings.offsetX) * destScale;
+    const shadowOffsetYPx =
+      Scratch.Cast.toNumber(shadowSettings.offsetY) * destScale;
+    const shadowAlpha =
+      opAlpha *
+      clampPercentToUnit(Scratch.Cast.toNumber(shadowSettings.opacity));
+    setEffectBlend(comp, shadowAlpha);
+    const blurRadius = shadowBlurPx + Math.max(0, extraBlurPx || 0);
+    const shadowBitmap =
+      blurRadius > 0 ? comp.getBlurredShape(shape, blurRadius) : shape;
+    const blurOffsetX = shadowBitmap.offsetX || 0;
+    const blurOffsetY = shadowBitmap.offsetY || 0;
+    glDrawGlyph(
+      comp,
+      shadowBitmap,
+      drawXPx + blurOffsetX * scaleX + shadowOffsetXPx,
+      drawYPx + blurOffsetY * scaleY + shadowOffsetYPx,
+      shadowSettings.color,
+      shadowAlpha,
+      rotationRad,
+      scaleAmt,
+      null,
+      null,
+      false,
+      drawXPx + shape.canvas.width / 2,
+      drawYPx + shape.canvas.height / 2,
+      scaleX,
+      scaleY
+    );
+  }
+
+  function drawGlyphBorder(
+    comp,
+    shape,
+    borderSettings,
+    drawXPx,
+    drawYPx,
+    opAlpha,
+    rotationRad,
+    scaleAmt,
+    hasRotation,
+    hasScale,
+    scaleX,
+    scaleY,
+    extraBlurPx
+  ) {
+    const borderAlpha =
+      opAlpha *
+      clampPercentToUnit(Scratch.Cast.toNumber(borderSettings.opacity));
+    const borderSize =
+      Math.max(0, Scratch.Cast.toNumber(borderSettings.size)) * destScale;
+    const borderShape = comp.getDilatedShape(shape, borderSize) || shape;
+    let borderDrawX = drawXPx + (borderShape.offsetX || 0) * scaleX;
+    let borderDrawY = drawYPx + (borderShape.offsetY || 0) * scaleY;
+    let bitmap = borderShape;
+    if (extraBlurPx > 0) {
+      const blurred = comp.getBlurredShape(borderShape, extraBlurPx);
+      if (blurred) {
+        bitmap = blurred;
+        borderDrawX += blurred.offsetX * scaleX;
+        borderDrawY += blurred.offsetY * scaleY;
+      }
+    }
+    setEffectBlend(comp, borderAlpha);
+    glDrawGlyph(
+      comp,
+      bitmap,
+      borderDrawX,
+      borderDrawY,
+      borderSettings.color,
+      borderAlpha,
+      rotationRad,
+      scaleAmt,
+      null,
+      null,
+      false,
+      null,
+      null,
+      scaleX,
+      scaleY
+    );
+  }
+
+  function glDrawSolidRect(comp, cx, cy, w, h, color, alpha) {
+    const gl = comp.gl;
+    const uni = comp.solidUniforms;
+    drawGLQuad(
+      comp,
+      comp.solidProgram,
+      uni,
+      cx - w / 2,
+      cy - h / 2,
+      w,
+      h,
+      0,
+      0,
+      0,
+      1
+    );
+    const c = hexToRgbaArray(color, alpha == null ? 1 : alpha);
+    gl.uniform4f(uni.u_color, c[0], c[1], c[2], c[3]);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  function glDrawRoundRect(comp, cx, cy, w, h, radius, color, alpha) {
+    const gl = comp.gl;
+    const uni = comp.roundRectUniforms;
+    drawGLQuad(
+      comp,
+      comp.roundRectProgram,
+      uni,
+      cx - w / 2,
+      cy - h / 2,
+      w,
+      h,
+      0,
+      0,
+      0,
+      1
+    );
+    gl.uniform1f(uni.u_radius, radius * comp.renderRatio);
+    const c = hexToRgbaArray(color, alpha == null ? 1 : alpha);
+    gl.uniform4f(uni.u_color, c[0], c[1], c[2], c[3]);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  function glDrawBorderedRoundRect(
+    comp,
+    cx,
+    cy,
+    borderWidth,
+    borderHeight,
+    outerRadius,
+    borderInset,
+    innerRadius,
+    fillColor,
+    fillAlpha,
+    borderColor,
+    borderAlpha
+  ) {
+    const gl = comp.gl;
+    const uni = comp.borderedRoundRectUniforms;
+    drawGLQuad(
+      comp,
+      comp.borderedRoundRectProgram,
+      uni,
+      cx - borderWidth / 2,
+      cy - borderHeight / 2,
+      borderWidth,
+      borderHeight,
+      0,
+      0,
+      0,
+      1
+    );
+    gl.uniform1f(uni.u_outerRadius, outerRadius * comp.renderRatio);
+    gl.uniform1f(uni.u_borderInset, borderInset * comp.renderRatio);
+    gl.uniform1f(uni.u_innerRadius, innerRadius * comp.renderRatio);
+    const fc = hexToRgbaArray(fillColor, fillAlpha == null ? 1 : fillAlpha);
+    gl.uniform4f(uni.u_fillColor, fc[0], fc[1], fc[2], fc[3]);
+    const bc = hexToRgbaArray(
+      borderColor,
+      borderAlpha == null ? 1 : borderAlpha
+    );
+    gl.uniform4f(uni.u_borderColor, bc[0], bc[1], bc[2], bc[3]);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  function glDrawMaskWipe(
+    comp,
+    shape,
+    drawX,
+    drawY,
+    maskTexture,
+    matrixValues,
+    wipeInfo,
+    baseColor,
+    alpha,
+    maskOpacity,
+    rotationRad,
+    scaleAmt,
+    wipeOriginPx,
+    patternWrap,
+    scaleX,
+    scaleY,
+    useGlyphColor
+  ) {
+    const gl = comp.gl;
+    const w = shape.canvas.width;
+    const h = shape.canvas.height;
+    const uni = comp.maskWipeUniforms;
+    drawGLQuad(
+      comp,
+      comp.maskWipeProgram,
+      uni,
+      drawX,
+      drawY,
+      w,
+      h,
+      w / 2,
+      h / 2,
+      rotationRad,
+      scaleAmt,
+      scaleX,
+      scaleY
+    );
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, comp.getGlyphTexture(shape));
+    gl.uniform1i(uni.u_glyphTex, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, comp.getMaskPatternTexture(maskTexture));
+    gl.uniform1i(uni.u_patternTex, 1);
+    gl.uniformMatrix3fv(uni.u_patternMatrix, false, matrixValues);
+    gl.uniform2f(uni.u_texSizePx, w, h);
+    const wrap = patternWrap || maskTilingModes[maskTilingDefault];
+    gl.uniform2i(uni.u_patternWrap, wrap[0], wrap[1]);
+    gl.uniform1f(uni.u_alpha, alpha);
+    gl.uniform4fv(uni.u_baseColor, hexToRgbaArray(baseColor, 1));
+    gl.uniform1f(uni.u_maskOpacity, maskOpacity);
+    gl.uniform1i(uni.u_useGlyphColor, useGlyphColor ? 1 : 0);
+    setFxUniforms(comp, uni, drawX, drawY, w, h);
+    if (wipeInfo) {
+      gl.uniform1i(uni.u_hasWipe, 1);
+      gl.uniform1i(uni.u_wipeInvert, wipeInfo.invert ? 1 : 0);
+      gl.uniform2f(uni.u_wipeAxis, wipeInfo.axisX, wipeInfo.axisY);
+      gl.uniform1f(uni.u_wipeStart, wipeInfo.start);
+      gl.uniform1f(uni.u_wipeEnd, wipeInfo.end);
+      gl.uniform2f(
+        uni.u_wipeOriginPx,
+        wipeOriginPx ? wipeOriginPx[0] : 0,
+        wipeOriginPx ? wipeOriginPx[1] : 0
+      );
+    } else {
+      gl.uniform1i(uni.u_hasWipe, 0);
+    }
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  function domMatrixToGl3x3(matrix, texW, texH) {
+    const inv = matrix.inverse();
+    return new Float32Array([
+      inv.a / texW,
+      inv.b / texH,
+      0,
+      inv.c / texW,
+      inv.d / texH,
+      0,
+      inv.e / texW,
+      inv.f / texH,
+      1,
+    ]);
+  }
+  const stageMaskIdentityTransform = {
+    x: 0,
+    y: 0,
+    direction: 90,
+    scaleX: 100,
+    scaleY: 100,
+  };
+
+  function buildStageMaskMatrix(
+    mask,
+    texture,
+    zoom,
+    rotation,
+    drawXPx,
+    drawYPx,
+    glyphW,
+    glyphH,
+    glyphRotationRad,
+    glyphScale,
+    docOriginX,
+    docOriginY,
+    stageWidth,
+    stageHeight,
+    stageTransform,
+    placement
+  ) {
+    const t = stageTransform || stageMaskIdentityTransform;
+    const spriteScaleX = t.scaleX / 100;
+    const spriteScaleY = t.scaleY / 100;
+    const safeGlyphScale = Math.abs(glyphScale) > 1e-6 ? glyphScale : 1;
+    const pivotX = glyphW / 2;
+    const pivotY = glyphH / 2;
+    const matrix = new DOMMatrix();
+    matrix.translateSelf(pivotX, pivotY);
+    matrix.scaleSelf(1 / safeGlyphScale, 1 / safeGlyphScale);
+    matrix.rotateSelf((-glyphRotationRad * 180) / Math.PI);
+    matrix.translateSelf(-(drawXPx + pivotX), -(drawYPx + pivotY));
+    matrix.scaleSelf(destScale, destScale);
+    matrix.translateSelf(docOriginX, docOriginY);
+    matrix.scaleSelf(1 / spriteScaleX, 1 / spriteScaleY);
+    matrix.rotateSelf(90 - t.direction);
+    matrix.translateSelf(-t.x, t.y);
+    matrix.translateSelf(mask.x || 0, -(mask.y || 0));
+    if (rotation !== 0) matrix.rotateSelf(rotation);
+    if (placement) {
+      matrix.scaleSelf(zoom, zoom);
+      matrix.translateSelf(-placement.centerX, -placement.centerY);
+      matrix.scaleSelf(
+        placement.width / texture.width,
+        placement.height / texture.height
+      );
+    } else {
+      matrix.scaleSelf(
+        (zoom * stageWidth) / texture.width,
+        (zoom * stageHeight) / texture.height
+      );
+      matrix.translateSelf(-texture.width / 2, -texture.height / 2);
+    }
+    return matrix;
+  }
+
+  function buildSpriteMaskMatrix(
+    mask,
+    texture,
+    zoom,
+    rotation,
+    drawXPx,
+    drawYPx,
+    glyphW,
+    glyphH,
+    glyphRotationRad,
+    glyphScale,
+    docOriginX,
+    docOriginY,
+    spriteWidth,
+    spriteHeight
+  ) {
+    const safeGlyphScale = Math.abs(glyphScale) > 1e-6 ? glyphScale : 1;
+    const pivotX = glyphW / 2;
+    const pivotY = glyphH / 2;
+    const matrix = new DOMMatrix();
+    matrix.translateSelf(pivotX, pivotY);
+    matrix.scaleSelf(1 / safeGlyphScale, 1 / safeGlyphScale);
+    matrix.rotateSelf((-glyphRotationRad * 180) / Math.PI);
+    matrix.translateSelf(-(drawXPx + pivotX), -(drawYPx + pivotY));
+    matrix.scaleSelf(destScale, destScale);
+    matrix.translateSelf(docOriginX, docOriginY);
+    matrix.translateSelf(mask.x || 0, -(mask.y || 0));
+    if (rotation !== 0) matrix.rotateSelf(rotation);
+    matrix.scaleSelf(
+      (zoom * spriteWidth) / texture.width,
+      (zoom * spriteHeight) / texture.height
+    );
+    matrix.translateSelf(-texture.width / 2, -texture.height / 2);
+    return matrix;
+  }
+
+  function getLayeredPaintOps(state, paintOps) {
+    if (state.layeredPaintOpsSource === paintOps && state.layeredPaintOps)
+      return state.layeredPaintOps;
+    let hasLayers = false;
+    for (let i = 0; i < paintOps.length; i++) {
+      if (paintOps[i].layer) {
+        hasLayers = true;
+        break;
+      }
+    }
+    const ordered = hasLayers
+      ? paintOps.slice().sort((a, b) => a.layer - b.layer)
+      : paintOps;
+    state.layeredPaintOpsSource = paintOps;
+    state.layeredPaintOps = ordered;
+    return ordered;
+  }
+
+  function compositeGlyphsToCanvasWebGL2(
+    state,
+    paintOps,
+    docW,
+    docH,
+    textWidth,
+    textHeight,
+    textBoxOffsetX,
+    originX,
+    originY,
+    cull,
+    maskStage,
+    spriteAnchorY
+  ) {
+    const comp = getGLCompositor();
+    if (!comp) return null;
+    const gl = comp.gl;
+    if (gl.isContextLost()) {
+      glCompositorInstance = null;
+      glCompositorFailed = true;
+      return null;
+    }
+
+    const regionX = cull ? cull.x0 : 0;
+    const regionY = cull ? cull.y0 : 0;
+    const scaleX = 1;
+    const scaleY = 1;
+    const regionW = cull ? cull.x1 - cull.x0 : docW * scaleX;
+    const regionH = cull ? cull.y1 - cull.y0 : docH * scaleY;
+    comp.offX = regionX * destScale;
+    comp.offY = regionY * destScale;
+    comp.globalScaleX = scaleX;
+    comp.globalScaleY = scaleY;
+    const renderScale = fitRenderScale(comp, regionW, regionH);
+    comp.renderRatio = renderScale / destScale;
+    const pixelW = Math.max(1, Math.ceil(regionW * renderScale - 1e-6));
+    const pixelH = Math.max(1, Math.ceil(regionH * renderScale - 1e-6));
+    if (comp.canvas.width !== pixelW || comp.canvas.height !== pixelH) {
+      comp.canvas.width = pixelW;
+      comp.canvas.height = pixelH;
+    }
+    gl.viewport(0, 0, pixelW, pixelH);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.blendEquation(gl.FUNC_ADD);
+    comp.effectActive = false;
+    comp.effectBlendMax = false;
+    comp.fx = null;
+    comp.perspectivePlanes = null;
+    comp.bounds = {
+      minX: Infinity,
+      minY: Infinity,
+      maxX: -Infinity,
+      maxY: -Infinity,
+    };
+
+    const background = state.textBackground;
+    const backgroundBorderSize = background.enabled
+      ? Math.max(0, Scratch.Cast.toNumber(state.textBackgroundBorder.size)) *
+        destScale
+      : 0;
+    if (background.enabled) {
+      const padding =
+        Math.max(0, Scratch.Cast.toNumber(background.padding)) * destScale;
+      const width = textWidth * destScale + padding * 2;
+      const height = textHeight * destScale + padding * 2;
+      const x = (originX + textBoxOffsetX) * destScale - width / 2;
+      const y = originY * destScale - height / 2;
+      const rawRadius =
+        Math.max(0, Scratch.Cast.toNumber(background.radius)) * destScale;
+      const radius = Math.min(rawRadius, width / 2, height / 2);
+      const borderRoundness = clampPercentToUnit(
+        Scratch.Cast.toNumber(state.textBackgroundBorder.roundness)
+      );
+      if (backgroundBorderSize > 0) {
+        const borderWidth = width + backgroundBorderSize * 2;
+        const borderHeight = height + backgroundBorderSize * 2;
+        const borderRadius = Math.min(
+          rawRadius + backgroundBorderSize * borderRoundness,
+          borderWidth / 2,
+          borderHeight / 2
+        );
+        const opacity = clampPercentToUnit(
+          Scratch.Cast.toNumber(background.opacity)
+        );
+        glDrawBorderedRoundRect(
+          comp,
+          x + width / 2,
+          y + height / 2,
+          borderWidth,
+          borderHeight,
+          borderRadius,
+          backgroundBorderSize,
+          radius,
+          background.color,
+          opacity,
+          state.textBackgroundBorder.color,
+          1
+        );
+      } else {
+        const opacity = clampPercentToUnit(
+          Scratch.Cast.toNumber(background.opacity)
+        );
+        glDrawRoundRect(
+          comp,
+          x + width / 2,
+          y + height / 2,
+          width,
+          height,
+          radius,
+          background.color,
+          opacity
+        );
+      }
+    }
+
+    const maskSpansByIndex = getSeamlessMaskSpans(
+      state,
+      paintOps,
+      state.layoutKey + "\u0003" + docW + "\u0003" + docH
+    );
+    const gradientSpansByIndex = getGradientSpans(
+      state,
+      paintOps,
+      state.layoutKey + "\u0003" + docW + "\u0003" + docH
+    );
+
+    const drawOrder = getLayeredPaintOps(state, paintOps);
+    const prepared = [];
+    const perspectiveRegions = new Map();
+    for (let i = 0; i < drawOrder.length; i++) {
+      const op = drawOrder[i];
+      if (op.text === "\u00A0" || op.text === "") continue;
+      if (cull && !opMayBeVisible(op, cull)) continue;
+
+      const shape = getGlyphShapeForFontStyle(op.text, op.font);
+      const isColorEmoji =
+        (shape.isColorGlyph && state.emojiMode === 2) || !!op.image;
+
+      let gradSpan = null;
+      if (op.gradient && !isColorEmoji) {
+        const span = gradientSpansByIndex.get(op.charIndex);
+        if (span) {
+          let localOffsetXPx, localOffsetYPx;
+          if (span.localOffsetXPx !== undefined) {
+            localOffsetXPx = span.localOffsetXPx;
+            localOffsetYPx = span.localOffsetYPx;
+          } else {
+            const advanceCenterXEmForSpan =
+              shape.baselineOriginXEm + shape.advance / 2;
+            const baselineYFromLineCenterForSpan =
+              (shape.fontAscentEm - shape.fontDescentEm) / 2;
+            const drawXEmForSpan =
+              (op.baseX != null ? op.baseX : op.x) -
+              advanceCenterXEmForSpan * (op.dimensionScaleX || 1);
+            const drawYEmForSpan =
+              (op.baseY != null ? op.baseY : op.y) +
+              baselineYFromLineCenterForSpan -
+              shape.baselineOriginYEm * (op.dimensionScaleY || 1);
+            localOffsetXPx =
+              Math.round(drawXEmForSpan * destScale) - span.originX;
+            localOffsetYPx =
+              Math.round(drawYEmForSpan * destScale) - span.originY;
+          }
+          gradSpan = {
+            spanW: span.spanW,
+            spanH: span.spanH,
+            localOffsetXPx,
+            localOffsetYPx,
+          };
         }
-        setEffectBlend(comp, borderAlpha);
-        glDrawGlyph(comp, bitmap, borderDrawX, borderDrawY, borderSettings.color, borderAlpha, rotationRad, scaleAmt, null, null, false, null, null, scaleX, scaleY);
-    }
+      }
 
-    function glDrawSolidRect(comp, cx, cy, w, h, color, alpha) {
-        const gl = comp.gl;
-        const uni = comp.solidUniforms;
-        drawGLQuad(comp, comp.solidProgram, uni, cx - w / 2, cy - h / 2, w, h, 0, 0, 0, 1);
-        const c = hexToRgbaArray(color, alpha == null ? 1 : alpha);
-        gl.uniform4f(uni.u_color, c[0], c[1], c[2], c[3]);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    }
+      const advanceCenterXEm = shape.baselineOriginXEm + shape.advance / 2;
+      const baselineYFromLineCenter =
+        (shape.fontAscentEm - shape.fontDescentEm) / 2;
+      const drawXEm = op.x - advanceCenterXEm * (op.dimensionScaleX || 1);
+      const drawYEm =
+        op.y +
+        baselineYFromLineCenter -
+        shape.baselineOriginYEm * (op.dimensionScaleY || 1);
+      const drawXPx = drawXEm * destScale;
+      const drawYPx = drawYEm * destScale;
 
-    function glDrawRoundRect(comp, cx, cy, w, h, radius, color, alpha) {
-        const gl = comp.gl;
-        const uni = comp.roundRectUniforms;
-        drawGLQuad(comp, comp.roundRectProgram, uni, cx - w / 2, cy - h / 2, w, h, 0, 0, 0, 1);
-        gl.uniform1f(uni.u_radius, radius * comp.renderRatio);
-        const c = hexToRgbaArray(color, alpha == null ? 1 : alpha);
-        gl.uniform4f(uni.u_color, c[0], c[1], c[2], c[3]);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    }
-
-    function glDrawBorderedRoundRect(comp, cx, cy, borderWidth, borderHeight, outerRadius, borderInset, innerRadius, fillColor, fillAlpha, borderColor, borderAlpha) {
-        const gl = comp.gl;
-        const uni = comp.borderedRoundRectUniforms;
-        drawGLQuad(comp, comp.borderedRoundRectProgram, uni, cx - borderWidth / 2, cy - borderHeight / 2, borderWidth, borderHeight, 0, 0, 0, 1);
-        gl.uniform1f(uni.u_outerRadius, outerRadius * comp.renderRatio);
-        gl.uniform1f(uni.u_borderInset, borderInset * comp.renderRatio);
-        gl.uniform1f(uni.u_innerRadius, innerRadius * comp.renderRatio);
-        const fc = hexToRgbaArray(fillColor, fillAlpha == null ? 1 : fillAlpha);
-        gl.uniform4f(uni.u_fillColor, fc[0], fc[1], fc[2], fc[3]);
-        const bc = hexToRgbaArray(borderColor, borderAlpha == null ? 1 : borderAlpha);
-        gl.uniform4f(uni.u_borderColor, bc[0], bc[1], bc[2], bc[3]);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    }
-
-    function glDrawMaskWipe(comp, shape, drawX, drawY, maskTexture, matrixValues, wipeInfo, baseColor, alpha, maskOpacity, rotationRad, scaleAmt, wipeOriginPx, patternWrap, scaleX, scaleY, useGlyphColor) {
-        const gl = comp.gl;
-        const w = shape.canvas.width;
-        const h = shape.canvas.height;
-        const uni = comp.maskWipeUniforms;
-        drawGLQuad(comp, comp.maskWipeProgram, uni, drawX, drawY, w, h, w / 2, h / 2, rotationRad, scaleAmt, scaleX, scaleY);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, comp.getGlyphTexture(shape));
-        gl.uniform1i(uni.u_glyphTex, 0);
-        gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D, comp.getMaskPatternTexture(maskTexture));
-        gl.uniform1i(uni.u_patternTex, 1);
-        gl.uniformMatrix3fv(uni.u_patternMatrix, false, matrixValues);
-        gl.uniform2f(uni.u_texSizePx, w, h);
-        const wrap = patternWrap || maskTilingModes[maskTilingDefault];
-        gl.uniform2i(uni.u_patternWrap, wrap[0], wrap[1]);
-        gl.uniform1f(uni.u_alpha, alpha);
-        gl.uniform4fv(uni.u_baseColor, hexToRgbaArray(baseColor, 1));
-        gl.uniform1f(uni.u_maskOpacity, maskOpacity);
-        gl.uniform1i(uni.u_useGlyphColor, useGlyphColor ? 1 : 0);
-        setFxUniforms(comp, uni, drawX, drawY, w, h);
-        if (wipeInfo) {
-            gl.uniform1i(uni.u_hasWipe, 1);
-            gl.uniform1i(uni.u_wipeInvert, wipeInfo.invert ? 1 : 0);
-            gl.uniform2f(uni.u_wipeAxis, wipeInfo.axisX, wipeInfo.axisY);
-            gl.uniform1f(uni.u_wipeStart, wipeInfo.start);
-            gl.uniform1f(uni.u_wipeEnd, wipeInfo.end);
-            gl.uniform2f(uni.u_wipeOriginPx, wipeOriginPx ? wipeOriginPx[0] : 0, wipeOriginPx ? wipeOriginPx[1] : 0);
+      const perspectiveShadow =
+        op.shadow || (state.textShadow.enabled ? state.textShadow : null);
+      const perspectiveBorder =
+        op.border || (state.textBorder.enabled ? state.textBorder : null);
+      const perspectivePadding = Math.max(
+        op.blur > 0
+          ? (op.blur / 100) * op.font["font-size"] * 0.5 * destScale
+          : 0,
+        perspectiveShadow
+          ? (Math.max(0, perspectiveShadow.blur) * 3 +
+              Math.max(
+                Math.abs(perspectiveShadow.offsetX),
+                Math.abs(perspectiveShadow.offsetY)
+              )) *
+              destScale +
+              2
+          : 0,
+        perspectiveBorder ? Math.max(0, perspectiveBorder.size) * destScale : 0
+      );
+      for (const perspective of op.perspectives || []) {
+        let region = perspectiveRegions.get(perspective);
+        if (!region) {
+          region = {
+            perspective,
+            minX: drawXPx,
+            minY: drawYPx,
+            maxX: drawXPx + shape.canvas.width,
+            maxY: drawYPx + shape.canvas.height,
+            padding: perspectivePadding,
+          };
+          perspectiveRegions.set(perspective, region);
         } else {
-            gl.uniform1i(uni.u_hasWipe, 0);
+          region.minX = Math.min(region.minX, drawXPx);
+          region.minY = Math.min(region.minY, drawYPx);
+          region.maxX = Math.max(region.maxX, drawXPx + shape.canvas.width);
+          region.maxY = Math.max(region.maxY, drawYPx + shape.canvas.height);
+          region.padding = Math.max(region.padding, perspectivePadding);
         }
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+
+      const hasOpacity = op.opacity != null && op.opacity !== 1;
+      const opAlpha = hasOpacity ? op.opacity : 1;
+      const hasRotation = !!op.rotation;
+      const hasScale = op.scale != null && op.scale !== 1;
+      const rotationRad = hasRotation ? (-op.rotation * Math.PI) / 180 : 0;
+      const scaleAmt = hasScale ? op.scale : 1;
+      const blurPx =
+        op.blur > 0
+          ? (op.blur / 100) * op.font["font-size"] * 0.5 * destScale
+          : 0;
+
+      const charShadow = op.shadow;
+      const activeShadow =
+        charShadow || (state.textShadow.enabled ? state.textShadow : null);
+
+      const charBorder = op.border;
+      const charBorderValid =
+        charBorder && Scratch.Cast.toNumber(charBorder.size) > 0;
+      const globalBorderValid =
+        state.textBorder.enabled &&
+        Scratch.Cast.toNumber(state.textBorder.size) > 0;
+      const activeBorder = charBorderValid
+        ? charBorder
+        : globalBorderValid
+          ? state.textBorder
+          : null;
+
+      prepared.push({
+        fx: op.fx || null,
+        op,
+        shape,
+        isColorEmoji,
+        gradSpan,
+        baselineYFromLineCenter,
+        drawXPx,
+        drawYPx,
+        opAlpha,
+        hasRotation,
+        hasScale,
+        rotationRad,
+        scaleAmt,
+        blurPx,
+        dimensionScaleX: op.dimensionScaleX || 1,
+        dimensionScaleY: op.dimensionScaleY || 1,
+        shadow: activeShadow,
+        border:
+          (op.image || !isColorEmoji) && activeBorder ? activeBorder : null,
+      });
     }
 
-    function domMatrixToGl3x3(matrix, texW, texH) {
-        const inv = matrix.inverse();
-        return new Float32Array([
-            inv.a / texW, inv.b / texH, 0,
-            inv.c / texW, inv.d / texH, 0,
-            inv.e / texW, inv.f / texH, 1
-        ]);
+    for (const region of perspectiveRegions.values()) {
+      const regionW = region.maxX - region.minX;
+      const regionH = region.maxY - region.minY;
+      const angle = (region.perspective.rotation * Math.PI) / 180;
+      const rotatedW =
+        Math.abs(Math.cos(angle)) * regionW +
+        Math.abs(Math.sin(angle)) * regionH;
+      const rotatedH =
+        Math.abs(Math.cos(angle)) * regionH +
+        Math.abs(Math.sin(angle)) * regionW;
+      const padX =
+        (rotatedW - regionW) / 2 +
+        Math.abs(region.perspective.x) * destScale +
+        region.padding;
+      const padY =
+        (rotatedH - regionH) / 2 +
+        Math.abs(region.perspective.y) * destScale +
+        region.padding;
+      region.minX -= padX;
+      region.minY -= padY;
+      region.maxX += padX;
+      region.maxY += padY;
     }
-    const stageMaskIdentityTransform = { x: 0, y: 0, direction: 90, scaleX: 100, scaleY: 100 };
-
-    function buildStageMaskMatrix(mask, texture, zoom, rotation, drawXPx, drawYPx, glyphW, glyphH, glyphRotationRad, glyphScale, docOriginX, docOriginY, stageWidth, stageHeight, stageTransform, placement) {
-        const t = stageTransform || stageMaskIdentityTransform;
-        const spriteScaleX = t.scaleX / 100;
-        const spriteScaleY = t.scaleY / 100;
-        const safeGlyphScale = Math.abs(glyphScale) > 1e-6 ? glyphScale : 1;
-        const pivotX = glyphW / 2;
-        const pivotY = glyphH / 2;
-        const matrix = new DOMMatrix();
-        matrix.translateSelf(pivotX, pivotY);
-        matrix.scaleSelf(1 / safeGlyphScale, 1 / safeGlyphScale);
-        matrix.rotateSelf(-glyphRotationRad * 180 / Math.PI);
-        matrix.translateSelf(-(drawXPx + pivotX), -(drawYPx + pivotY));
-        matrix.scaleSelf(destScale, destScale);
-        matrix.translateSelf(docOriginX, docOriginY);
-        matrix.scaleSelf(1 / spriteScaleX, 1 / spriteScaleY);
-        matrix.rotateSelf(90 - t.direction);
-        matrix.translateSelf(-t.x, t.y);
-        matrix.translateSelf(mask.x || 0, -(mask.y || 0));
-        if (rotation !== 0) matrix.rotateSelf(rotation);
-        if (placement) {
-            matrix.scaleSelf(zoom, zoom);
-            matrix.translateSelf(-placement.centerX, -placement.centerY);
-            matrix.scaleSelf(placement.width / texture.width, placement.height / texture.height);
-        } else {
-            matrix.scaleSelf(zoom * stageWidth / texture.width, zoom * stageHeight / texture.height);
-            matrix.translateSelf(-texture.width / 2, -texture.height / 2);
-        }
-        return matrix;
+    for (const item of prepared) {
+      item.perspectivePlanes = (item.op.perspectives || [])
+        .map((perspective) => perspectiveRegions.get(perspective))
+        .filter(Boolean)
+        .slice(0, 4);
     }
 
-    function buildSpriteMaskMatrix(mask, texture, zoom, rotation, drawXPx, drawYPx, glyphW, glyphH, glyphRotationRad, glyphScale, docOriginX, docOriginY, spriteWidth, spriteHeight) {
-        const safeGlyphScale = Math.abs(glyphScale) > 1e-6 ? glyphScale : 1;
-        const pivotX = glyphW / 2;
-        const pivotY = glyphH / 2;
-        const matrix = new DOMMatrix();
-        matrix.translateSelf(pivotX, pivotY);
-        matrix.scaleSelf(1 / safeGlyphScale, 1 / safeGlyphScale);
-        matrix.rotateSelf(-glyphRotationRad * 180 / Math.PI);
-        matrix.translateSelf(-(drawXPx + pivotX), -(drawYPx + pivotY));
-        matrix.scaleSelf(destScale, destScale);
-        matrix.translateSelf(docOriginX, docOriginY);
-        matrix.translateSelf(mask.x || 0, -(mask.y || 0));
-        if (rotation !== 0) matrix.rotateSelf(rotation);
-        matrix.scaleSelf(zoom * spriteWidth / texture.width, zoom * spriteHeight / texture.height);
-        matrix.translateSelf(-texture.width / 2, -texture.height / 2);
-        return matrix;
-    }
+    let groupStart = 0;
+    while (groupStart < prepared.length) {
+      const groupLayer = prepared[groupStart].op.layer || 0;
+      let groupEnd = groupStart + 1;
+      while (
+        groupEnd < prepared.length &&
+        (prepared[groupEnd].op.layer || 0) === groupLayer
+      )
+        groupEnd++;
 
-    function getLayeredPaintOps(state, paintOps) {
-        if (state.layeredPaintOpsSource === paintOps && state.layeredPaintOps) return state.layeredPaintOps;
-        let hasLayers = false;
-        for (let i = 0; i < paintOps.length; i++) {
-            if (paintOps[i].layer) {
-                hasLayers = true;
-                break;
-            }
+      drawEffectLayer(
+        comp,
+        prepared,
+        groupStart,
+        groupEnd,
+        "shadow",
+        pixelW,
+        pixelH,
+        (item) => {
+          useItemFx(comp, item);
+          drawGlyphShadow(
+            comp,
+            item.shape,
+            item.shadow,
+            item.drawXPx,
+            item.drawYPx,
+            item.opAlpha,
+            item.rotationRad,
+            item.scaleAmt,
+            item.dimensionScaleX,
+            item.dimensionScaleY,
+            item.blurPx
+          );
+          comp.fx = null;
         }
-        const ordered = hasLayers ?
-            paintOps.slice().sort((a, b) => a.layer - b.layer) :
-            paintOps;
-        state.layeredPaintOpsSource = paintOps;
-        state.layeredPaintOps = ordered;
-        return ordered;
-    }
-
-    function compositeGlyphsToCanvasWebGL2(state, paintOps, docW, docH, textWidth, textHeight, textBoxOffsetX, originX, originY, cull, maskStage, spriteAnchorY) {
-        const comp = getGLCompositor();
-        if (!comp) return null;
-        const gl = comp.gl;
-        if (gl.isContextLost()) {
-            glCompositorInstance = null;
-            glCompositorFailed = true;
-            return null;
+      );
+      drawEffectLayer(
+        comp,
+        prepared,
+        groupStart,
+        groupEnd,
+        "border",
+        pixelW,
+        pixelH,
+        (item) => {
+          useItemFx(comp, item);
+          drawGlyphBorder(
+            comp,
+            item.shape,
+            item.border,
+            item.drawXPx,
+            item.drawYPx,
+            item.opAlpha,
+            item.rotationRad,
+            item.scaleAmt,
+            item.hasRotation,
+            item.hasScale,
+            item.dimensionScaleX,
+            item.dimensionScaleY,
+            item.blurPx
+          );
+          comp.fx = null;
         }
+      );
 
-        const regionX = cull ? cull.x0 : 0;
-        const regionY = cull ? cull.y0 : 0;
-        const scaleX = 1;
-        const scaleY = 1;
-        const regionW = cull ? cull.x1 - cull.x0 : docW * scaleX;
-        const regionH = cull ? cull.y1 - cull.y0 : docH * scaleY;
-        comp.offX = regionX * destScale;
-        comp.offY = regionY * destScale;
-        comp.globalScaleX = scaleX;
-        comp.globalScaleY = scaleY;
-        const renderScale = fitRenderScale(comp, regionW, regionH);
-        comp.renderRatio = renderScale / destScale;
-        const pixelW = Math.max(1, Math.ceil(regionW * renderScale - 1e-6));
-        const pixelH = Math.max(1, Math.ceil(regionH * renderScale - 1e-6));
-        if (comp.canvas.width !== pixelW || comp.canvas.height !== pixelH) {
-            comp.canvas.width = pixelW;
-            comp.canvas.height = pixelH;
-        }
-        gl.viewport(0, 0, pixelW, pixelH);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        gl.clearColor(0, 0, 0, 0);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-        gl.enable(gl.BLEND);
-        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-        gl.blendEquation(gl.FUNC_ADD);
-        comp.effectActive = false;
-        comp.effectBlendMax = false;
-        comp.fx = null;
-        comp.perspectivePlanes = null;
-        comp.bounds = {
-            minX: Infinity,
-            minY: Infinity,
-            maxX: -Infinity,
-            maxY: -Infinity
-        };
+      for (let i = groupStart; i < groupEnd; i++) {
+        const {
+          op,
+          shape,
+          isColorEmoji,
+          gradSpan,
+          baselineYFromLineCenter,
+          drawXPx,
+          drawYPx,
+          opAlpha,
+          hasRotation,
+          rotationRad,
+          scaleAmt,
+          blurPx,
+          dimensionScaleX,
+          dimensionScaleY,
+        } = prepared[i];
+        useItemFx(comp, prepared[i]);
 
-        const background = state.textBackground;
-        const backgroundBorderSize = Math.max(0, Scratch.Cast.toNumber(state.textBackgroundBorder.size)) * destScale;
-        if (background.enabled || backgroundBorderSize > 0) {
-            const padding = Math.max(0, Scratch.Cast.toNumber(background.padding)) * destScale;
-            const width = textWidth * destScale + padding * 2;
-            const height = textHeight * destScale + padding * 2;
-            const x = (originX + textBoxOffsetX) * destScale - width / 2;
-            const y = originY * destScale - height / 2;
-            const rawRadius = Math.max(0, Scratch.Cast.toNumber(background.radius)) * destScale;
-            const radius = Math.min(rawRadius, width / 2, height / 2);
-            const borderRoundness = clampPercentToUnit(Scratch.Cast.toNumber(state.textBackgroundBorder.roundness));
-            if (backgroundBorderSize > 0 && background.enabled) {
-                const borderWidth = width + backgroundBorderSize * 2;
-                const borderHeight = height + backgroundBorderSize * 2;
-                const borderRadius = Math.min(rawRadius + backgroundBorderSize * borderRoundness, borderWidth / 2, borderHeight / 2);
-                const opacity = clampPercentToUnit(Scratch.Cast.toNumber(background.opacity));
-                glDrawBorderedRoundRect(
-                    comp, x + width / 2, y + height / 2, borderWidth, borderHeight,
-                    borderRadius, backgroundBorderSize, radius,
-                    background.color, opacity, state.textBackgroundBorder.color, 1
+        const texture =
+          op.mask && !op.gradient && (!isColorEmoji || op.image)
+            ? getMaskTexture(op.mask.targetName, op.mask.costumeName)
+            : null;
+        const useMask = !!texture;
+        if (!useMask) {
+          if (blurPx > 0 && (op.image || (!op.gradient && !isColorEmoji))) {
+            if (op.image) {
+              const blurredImage = comp.getBlurredShape(shape, blurPx);
+              if (blurredImage) {
+                glDrawGlyph(
+                  comp,
+                  blurredImage,
+                  drawXPx + blurredImage.offsetX,
+                  drawYPx + blurredImage.offsetY,
+                  null,
+                  opAlpha,
+                  rotationRad,
+                  scaleAmt,
+                  null,
+                  null,
+                  true,
+                  null,
+                  null,
+                  dimensionScaleX,
+                  dimensionScaleY
                 );
-            } else if (backgroundBorderSize > 0) {
-                const borderWidth = width + backgroundBorderSize * 2;
-                const borderHeight = height + backgroundBorderSize * 2;
-                const borderRadius = Math.min(rawRadius + backgroundBorderSize * borderRoundness, borderWidth / 2, borderHeight / 2);
-                glDrawRoundRect(comp, x + width / 2, y + height / 2, borderWidth, borderHeight, borderRadius, state.textBackgroundBorder.color, 1);
-            } else if (background.enabled) {
-                const opacity = clampPercentToUnit(Scratch.Cast.toNumber(background.opacity));
-                glDrawRoundRect(comp, x + width / 2, y + height / 2, width, height, radius, background.color, opacity);
+              } else {
+                glDrawGlyph(
+                  comp,
+                  shape,
+                  drawXPx,
+                  drawYPx,
+                  null,
+                  opAlpha,
+                  rotationRad,
+                  scaleAmt,
+                  null,
+                  null,
+                  true,
+                  null,
+                  null,
+                  dimensionScaleX,
+                  dimensionScaleY
+                );
+              }
+            } else {
+              const blurredGlyph = comp.getBlurredShape(shape, blurPx);
+              if (blurredGlyph) {
+                glDrawGlyph(
+                  comp,
+                  blurredGlyph,
+                  drawXPx + blurredGlyph.offsetX,
+                  drawYPx + blurredGlyph.offsetY,
+                  op.color,
+                  opAlpha,
+                  rotationRad,
+                  scaleAmt,
+                  null,
+                  null,
+                  false,
+                  null,
+                  null,
+                  dimensionScaleX,
+                  dimensionScaleY
+                );
+              } else {
+                glDrawGlyph(
+                  comp,
+                  shape,
+                  drawXPx,
+                  drawYPx,
+                  op.color,
+                  opAlpha,
+                  rotationRad,
+                  scaleAmt,
+                  null,
+                  null,
+                  false,
+                  null,
+                  null,
+                  dimensionScaleX,
+                  dimensionScaleY
+                );
+              }
             }
-        }
-
-        const maskSpansByIndex = getSeamlessMaskSpans(state, paintOps, state.layoutKey + '\u0003' + docW + '\u0003' + docH);
-        const gradientSpansByIndex = getGradientSpans(state, paintOps, state.layoutKey + '\u0003' + docW + '\u0003' + docH);
-
-        const drawOrder = getLayeredPaintOps(state, paintOps);
-        const prepared = [];
-        const perspectiveRegions = new Map();
-        for (let i = 0; i < drawOrder.length; i++) {
-            const op = drawOrder[i];
-            if (op.text === '\u00A0' || op.text === '') continue;
-            if (cull && !opMayBeVisible(op, cull)) continue;
-
-            const shape = getGlyphShapeForFontStyle(op.text, op.font);
-            const isColorEmoji = (shape.isColorGlyph && state.emojiMode === 2) || !!op.image;
-
-            let gradSpan = null;
-            if (op.gradient && !isColorEmoji) {
-                const span = gradientSpansByIndex.get(op.charIndex);
-                if (span) {
-                    let localOffsetXPx, localOffsetYPx;
-                    if (span.localOffsetXPx !== undefined) {
-                        localOffsetXPx = span.localOffsetXPx;
-                        localOffsetYPx = span.localOffsetYPx;
-                    } else {
-                        const advanceCenterXEmForSpan = shape.baselineOriginXEm + shape.advance / 2;
-                        const baselineYFromLineCenterForSpan = (shape.fontAscentEm - shape.fontDescentEm) / 2;
-                        const drawXEmForSpan = op.x - advanceCenterXEmForSpan * (op.dimensionScaleX || 1);
-                        const drawYEmForSpan = op.y + baselineYFromLineCenterForSpan - shape.baselineOriginYEm * (op.dimensionScaleY || 1);
-                        localOffsetXPx = Math.round(drawXEmForSpan * destScale) - span.originX;
-                        localOffsetYPx = Math.round(drawYEmForSpan * destScale) - span.originY;
-                    }
-                    gradSpan = { spanW: span.spanW, spanH: span.spanH, localOffsetXPx, localOffsetYPx };
-                }
-            }
-
-            const advanceCenterXEm = shape.baselineOriginXEm + shape.advance / 2;
-            const baselineYFromLineCenter = (shape.fontAscentEm - shape.fontDescentEm) / 2;
-            const drawXEm = op.x - advanceCenterXEm * (op.dimensionScaleX || 1);
-            const drawYEm = op.y + baselineYFromLineCenter - shape.baselineOriginYEm * (op.dimensionScaleY || 1);
-            const drawXPx = drawXEm * destScale;
-            const drawYPx = drawYEm * destScale;
-
-            const perspectiveShadow = op.shadow || (state.textShadow.enabled ? state.textShadow : null);
-            const perspectiveBorder = op.border || (state.textBorder.enabled ? state.textBorder : null);
-            const perspectivePadding = Math.max(
-                op.blur > 0 ? (op.blur / 100) * op.font['font-size'] * 0.5 * destScale : 0,
-                perspectiveShadow ? (Math.max(0, perspectiveShadow.blur) * 3 + Math.max(Math.abs(perspectiveShadow.offsetX), Math.abs(perspectiveShadow.offsetY))) * destScale + 2 : 0,
-                perspectiveBorder ? Math.max(0, perspectiveBorder.size) * destScale : 0
+          } else {
+            glDrawGlyph(
+              comp,
+              shape,
+              drawXPx,
+              drawYPx,
+              op.color,
+              opAlpha,
+              rotationRad,
+              scaleAmt,
+              isColorEmoji ? null : op.gradient,
+              gradSpan,
+              isColorEmoji,
+              null,
+              null,
+              dimensionScaleX,
+              dimensionScaleY
             );
-            for (const perspective of op.perspectives || []) {
-                let region = perspectiveRegions.get(perspective);
-                if (!region) {
-                    region = { perspective, minX: drawXPx, minY: drawYPx, maxX: drawXPx + shape.canvas.width, maxY: drawYPx + shape.canvas.height, padding: perspectivePadding };
-                    perspectiveRegions.set(perspective, region);
-                } else {
-                    region.minX = Math.min(region.minX, drawXPx);
-                    region.minY = Math.min(region.minY, drawYPx);
-                    region.maxX = Math.max(region.maxX, drawXPx + shape.canvas.width);
-                    region.maxY = Math.max(region.maxY, drawYPx + shape.canvas.height);
-                    region.padding = Math.max(region.padding, perspectivePadding);
-                }
+          }
+        }
+
+        if (useMask) {
+          const maskTexture = texture;
+          const maskOpacity = clampPercentToUnit(
+            Scratch.Cast.toNumber(
+              op.mask.opacity != null ? op.mask.opacity : 100
+            )
+          );
+          if (opAlpha > 0) {
+            const span = maskSpansByIndex.get(op.charIndex);
+            const zoom = Math.max(
+              0.01,
+              (Scratch.Cast.toNumber(op.mask.zoom) || 100) / 100
+            );
+            const rotation = Scratch.Cast.toNumber(op.mask.rotation);
+            const mapMaskToStageCoordinates = state.mapMasksToStageCoordinates;
+            const seamless = op.mask.seamless !== false;
+            let matrix;
+            if (
+              seamless &&
+              mapMaskToStageCoordinates &&
+              !(op.perspectives && op.perspectives.length)
+            ) {
+              const stageWidth =
+                runtime.stageWidth > 0 ? runtime.stageWidth : 480;
+              const stageHeight =
+                runtime.stageHeight > 0 ? runtime.stageHeight : 360;
+              matrix = buildStageMaskMatrix(
+                op.mask,
+                texture,
+                zoom,
+                rotation,
+                drawXPx,
+                drawYPx,
+                shape.canvas.width,
+                shape.canvas.height,
+                rotationRad,
+                scaleAmt,
+                originX,
+                spriteAnchorY,
+                stageWidth,
+                stageHeight,
+                maskStage,
+                texture.placement
+              );
+            } else {
+              const maskSpaceWidth = seamless ? docW : shape.canvas.width;
+              const maskSpaceHeight = seamless ? docH : shape.canvas.height;
+              const maskOriginX = seamless
+                ? originX
+                : (drawXPx + shape.canvas.width / 2) / destScale;
+              const maskOriginY = seamless
+                ? spriteAnchorY
+                : (drawYPx + shape.canvas.height / 2) / destScale;
+              matrix = buildSpriteMaskMatrix(
+                op.mask,
+                texture,
+                zoom,
+                rotation,
+                drawXPx,
+                drawYPx,
+                shape.canvas.width,
+                shape.canvas.height,
+                rotationRad,
+                scaleAmt,
+                maskOriginX,
+                maskOriginY,
+                maskSpaceWidth,
+                maskSpaceHeight
+              );
             }
+            const glMatrix = domMatrixToGl3x3(
+              matrix,
+              texture.width,
+              texture.height
+            );
 
-            const hasOpacity = op.opacity != null && op.opacity !== 1;
-            const opAlpha = hasOpacity ? op.opacity : 1;
-            const hasRotation = !!op.rotation;
-            const hasScale = op.scale != null && op.scale !== 1;
-            const rotationRad = hasRotation ? -op.rotation * Math.PI / 180 : 0;
-            const scaleAmt = hasScale ? op.scale : 1;
-            const blurPx = op.blur > 0 ? (op.blur / 100) * op.font['font-size'] * 0.5 * destScale : 0;
-
-            const charShadow = op.shadow;
-            const activeShadow = charShadow || (state.textShadow.enabled ? state.textShadow : null);
-
-            const charBorder = op.border;
-            const charBorderValid = charBorder && Scratch.Cast.toNumber(charBorder.size) > 0;
-            const globalBorderValid = state.textBorder.enabled && Scratch.Cast.toNumber(state.textBorder.size) > 0;
-            const activeBorder = charBorderValid ? charBorder : (globalBorderValid ? state.textBorder : null);
-
-            prepared.push({
-                fx: op.fx || null,
-                op, shape, isColorEmoji, gradSpan, baselineYFromLineCenter,
-                drawXPx, drawYPx, opAlpha, hasRotation, hasScale, rotationRad, scaleAmt, blurPx,
-                dimensionScaleX: op.dimensionScaleX || 1, dimensionScaleY: op.dimensionScaleY || 1,
-                shadow: activeShadow,
-                border: (op.image || !isColorEmoji) && activeBorder ? activeBorder : null,
-            });
-        }
-
-        for (const region of perspectiveRegions.values()) {
-            const regionW = region.maxX - region.minX;
-            const regionH = region.maxY - region.minY;
-            const angle = region.perspective.rotation * Math.PI / 180;
-            const rotatedW = Math.abs(Math.cos(angle)) * regionW + Math.abs(Math.sin(angle)) * regionH;
-            const rotatedH = Math.abs(Math.cos(angle)) * regionH + Math.abs(Math.sin(angle)) * regionW;
-            const padX = (rotatedW - regionW) / 2 + Math.abs(region.perspective.x) * destScale + region.padding;
-            const padY = (rotatedH - regionH) / 2 + Math.abs(region.perspective.y) * destScale + region.padding;
-            region.minX -= padX;
-            region.minY -= padY;
-            region.maxX += padX;
-            region.maxY += padY;
-        }
-        for (const item of prepared) {
-            item.perspectivePlanes = (item.op.perspectives || [])
-                .map(perspective => perspectiveRegions.get(perspective))
-                .filter(Boolean)
-                .slice(0, 4);
-        }
-
-        let groupStart = 0;
-        while (groupStart < prepared.length) {
-            const groupLayer = prepared[groupStart].op.layer || 0;
-            let groupEnd = groupStart + 1;
-            while (groupEnd < prepared.length && (prepared[groupEnd].op.layer || 0) === groupLayer) groupEnd++;
-
-            drawEffectLayer(comp, prepared, groupStart, groupEnd, 'shadow', pixelW, pixelH, item => {
-                useItemFx(comp, item);
-                drawGlyphShadow(comp, item.shape, item.shadow, item.drawXPx, item.drawYPx, item.opAlpha, item.rotationRad, item.scaleAmt, item.dimensionScaleX, item.dimensionScaleY, item.blurPx);
-                comp.fx = null;
-            });
-            drawEffectLayer(comp, prepared, groupStart, groupEnd, 'border', pixelW, pixelH, item => {
-                useItemFx(comp, item);
-                drawGlyphBorder(comp, item.shape, item.border, item.drawXPx, item.drawYPx, item.opAlpha, item.rotationRad, item.scaleAmt, item.hasRotation, item.hasScale, item.dimensionScaleX, item.dimensionScaleY, item.blurPx);
-                comp.fx = null;
-            });
-
-            for (let i = groupStart; i < groupEnd; i++) {
-                const {
-                    op, shape, isColorEmoji, gradSpan, baselineYFromLineCenter,
-                    drawXPx, drawYPx, opAlpha, hasRotation, rotationRad, scaleAmt, blurPx, dimensionScaleX, dimensionScaleY
-                } = prepared[i];
-                useItemFx(comp, prepared[i]);
-
-                const texture = op.mask && !op.gradient && (!isColorEmoji || op.image) ? getMaskTexture(op.mask.targetName, op.mask.costumeName) : null;
-                const useMask = !!texture;
-                if (!useMask) {
-                    if (blurPx > 0 && (op.image || (!op.gradient && !isColorEmoji))) {
-                        if (op.image) {
-                            const blurredImage = comp.getBlurredShape(shape, blurPx);
-                            if (blurredImage) {
-                                glDrawGlyph(comp, blurredImage, drawXPx + blurredImage.offsetX, drawYPx + blurredImage.offsetY, null, opAlpha, rotationRad, scaleAmt, null, null, true, null, null, dimensionScaleX, dimensionScaleY);
-                            } else {
-                                glDrawGlyph(comp, shape, drawXPx, drawYPx, null, opAlpha, rotationRad, scaleAmt, null, null, true, null, null, dimensionScaleX, dimensionScaleY);
-                            }
-                        } else {
-                            const blurredGlyph = comp.getBlurredShape(shape, blurPx);
-                            if (blurredGlyph) {
-                                glDrawGlyph(comp, blurredGlyph, drawXPx + blurredGlyph.offsetX, drawYPx + blurredGlyph.offsetY, op.color, opAlpha, rotationRad, scaleAmt, null, null, false, null, null, dimensionScaleX, dimensionScaleY);
-                            } else {
-                                glDrawGlyph(comp, shape, drawXPx, drawYPx, op.color, opAlpha, rotationRad, scaleAmt, null, null, false, null, null, dimensionScaleX, dimensionScaleY);
-                            }
-                        }
-                    } else {
-                        glDrawGlyph(
-                            comp, shape, drawXPx, drawYPx,
-                            op.color, opAlpha, rotationRad, scaleAmt,
-                            isColorEmoji ? null : op.gradient, gradSpan,
-                            isColorEmoji, null, null, dimensionScaleX, dimensionScaleY
-                        );
-                    }
-                }
-
-                if (useMask) {
-                    const maskTexture = texture;
-                    const maskOpacity = clampPercentToUnit(Scratch.Cast.toNumber(op.mask.opacity != null ? op.mask.opacity : 100));
-                    if (opAlpha > 0) {
-                            const span = maskSpansByIndex.get(op.charIndex);
-                            const zoom = Math.max(0.01, (Scratch.Cast.toNumber(op.mask.zoom) || 100) / 100);
-                            const rotation = Scratch.Cast.toNumber(op.mask.rotation);
-                            const mapMaskToStageCoordinates = state.mapMasksToStageCoordinates;
-                            const seamless = op.mask.seamless !== false;
-                            let matrix;
-                            if (seamless && mapMaskToStageCoordinates && !(op.perspectives && op.perspectives.length)) {
-                                const stageWidth = runtime.stageWidth > 0 ? runtime.stageWidth : 480;
-                                const stageHeight = runtime.stageHeight > 0 ? runtime.stageHeight : 360;
-                                matrix = buildStageMaskMatrix(
-                                    op.mask, texture, zoom, rotation, drawXPx, drawYPx,
-                                    shape.canvas.width, shape.canvas.height, rotationRad, scaleAmt,
-                                    originX, spriteAnchorY, stageWidth, stageHeight, maskStage, texture.placement
-                                );
-                            } else {
-                                const maskSpaceWidth = seamless ? docW : shape.canvas.width;
-                                const maskSpaceHeight = seamless ? docH : shape.canvas.height;
-                                const maskOriginX = seamless ? originX : (drawXPx + shape.canvas.width / 2) / destScale;
-                                const maskOriginY = seamless ? spriteAnchorY : (drawYPx + shape.canvas.height / 2) / destScale;
-                                matrix = buildSpriteMaskMatrix(
-                                    op.mask, texture, zoom, rotation, drawXPx, drawYPx,
-                                    shape.canvas.width, shape.canvas.height, rotationRad, scaleAmt,
-                                    maskOriginX, maskOriginY, maskSpaceWidth, maskSpaceHeight
-                                );
-                            }
-                            const glMatrix = domMatrixToGl3x3(matrix, texture.width, texture.height);
-
-                            const coverage = clampPercentToUnit(Scratch.Cast.toNumber(op.mask.coverage != null ? op.mask.coverage : 100));
-                            let wipeInfo = null;
-                            if (coverage > 0 && coverage < 1) {
-                                    const seamless = op.mask.seamless !== false;
-                                    const w = shape.canvas.width;
-                                    const h = shape.canvas.height;
-                                    const localOffsetX = seamless && span ? (span.localOffsetXPx !== undefined ? span.localOffsetXPx : (drawXPx - span.originX)) : 0;
-                                    const localOffsetY = seamless && span ? (span.localOffsetYPx !== undefined ? span.localOffsetYPx : (drawYPx - span.originY)) : 0;
-                                    const effSpanW = seamless && span && span.spanW ? span.spanW : w;
-                                    const effSpanH = seamless && span && span.spanH ? span.spanH : h;
-                                    const blurPx = Math.max(0, Scratch.Cast.toNumber(op.mask.blur)) * destScale;
-                                    const bandHalf = Math.max(0.5, blurPx / 2);
-                                    const direction = op.mask.direction || wipeDirectionBottomUp;
-                                    const axisIsX = direction === wipeDirectionLeftRight || direction === wipeDirectionRightLeft;
-                                    const growsPositive = direction === wipeDirectionLeftRight || direction === wipeDirectionUpDown;
-                                    let revealEdge;
-                                    if (axisIsX && direction === wipeDirectionLeftRight) {
-                                        revealEdge = effSpanW * coverage - localOffsetX;
-                                    } else if (axisIsX) {
-                                        revealEdge = effSpanW - effSpanW * coverage - localOffsetX;
-                                    } else if (direction === wipeDirectionUpDown) {
-                                        revealEdge = effSpanH * coverage - localOffsetY;
-                                    } else {
-                                        revealEdge = effSpanH - effSpanH * coverage - localOffsetY;
-                                    }
-                                    const bandStart = revealEdge - bandHalf;
-                                    const bandEnd = revealEdge + bandHalf;
-                                    wipeInfo = {
-                                        axisX: axisIsX ? 1 : 0,
-                                        axisY: axisIsX ? 0 : 1,
-                                        start: Math.min(bandStart, bandEnd),
-                                        end: Math.max(bandStart, bandEnd),
-                                        invert: growsPositive ? 0 : 1
-                                    };
-                                    if (wipeInfo.end <= wipeInfo.start) {
-                                        wipeInfo.end = wipeInfo.start + 0.0001;
-                                    }
-                            }
-                            glDrawMaskWipe(comp, shape, drawXPx, drawYPx, maskTexture, glMatrix, wipeInfo, op.color, opAlpha, coverage > 0 ? maskOpacity : 0, rotationRad, scaleAmt, null, resolveMaskTiling(state), dimensionScaleX, dimensionScaleY, !!op.image);
-                    }
-                }
-
-                if (op.strike) {
-                    const lineWidth = Math.max(1, op.font['font-size'] * 0.06) * destScale;
-                    const sy = op.y * destScale;
-                    const x0 = (op.x - op.width / 2) * destScale;
-                    const x1 = (op.x + op.width / 2) * destScale;
-                    if (x1 > x0) {
-                        glDrawLineSegment(comp, x0, x1, sy, lineWidth, op.color, opAlpha);
-                    }
-                }
-
-                if (op.underline) {
-                    const lineWidth = Math.max(1, op.font['font-size'] * 0.06) * destScale;
-                    const uy = (op.y + baselineYFromLineCenter + op.font['font-size'] * 0.06) * destScale;
-                    const startX = (op.x - op.width / 2) * destScale;
-                    const endX = (op.x + op.width / 2) * destScale;
-                    if (hasRotation) {
-                        if (endX > startX) glDrawLineSegment(comp, startX, endX, uy, lineWidth, op.color, opAlpha);
-                    } else {
-                        drawUnderlineSegmentsGL(comp, shape, Math.round(drawXPx), Math.round(drawYPx), startX, endX, uy, lineWidth, op.color, opAlpha);
-                    }
-                }
-
-                comp.fx = null;
+            const coverage = clampPercentToUnit(
+              Scratch.Cast.toNumber(
+                op.mask.coverage != null ? op.mask.coverage : 100
+              )
+            );
+            let wipeInfo = null;
+            if (coverage > 0 && coverage < 1) {
+              const seamless = op.mask.seamless !== false;
+              const w = shape.canvas.width;
+              const h = shape.canvas.height;
+              const localOffsetX =
+                seamless && span
+                  ? span.localOffsetXPx !== undefined
+                    ? span.localOffsetXPx
+                    : drawXPx - span.originX
+                  : 0;
+              const localOffsetY =
+                seamless && span
+                  ? span.localOffsetYPx !== undefined
+                    ? span.localOffsetYPx
+                    : drawYPx - span.originY
+                  : 0;
+              const effSpanW = seamless && span && span.spanW ? span.spanW : w;
+              const effSpanH = seamless && span && span.spanH ? span.spanH : h;
+              const blurPx =
+                Math.max(0, Scratch.Cast.toNumber(op.mask.blur)) * destScale;
+              const bandHalf = Math.max(0.5, blurPx / 2);
+              const direction = op.mask.direction || wipeDirectionBottomUp;
+              const axisIsX =
+                direction === wipeDirectionLeftRight ||
+                direction === wipeDirectionRightLeft;
+              const growsPositive =
+                direction === wipeDirectionLeftRight ||
+                direction === wipeDirectionUpDown;
+              let revealEdge;
+              if (axisIsX && direction === wipeDirectionLeftRight) {
+                revealEdge = effSpanW * coverage - localOffsetX;
+              } else if (axisIsX) {
+                revealEdge = effSpanW - effSpanW * coverage - localOffsetX;
+              } else if (direction === wipeDirectionUpDown) {
+                revealEdge = effSpanH * coverage - localOffsetY;
+              } else {
+                revealEdge = effSpanH - effSpanH * coverage - localOffsetY;
+              }
+              const bandStart = revealEdge - bandHalf;
+              const bandEnd = revealEdge + bandHalf;
+              wipeInfo = {
+                axisX: axisIsX ? 1 : 0,
+                axisY: axisIsX ? 0 : 1,
+                start: Math.min(bandStart, bandEnd),
+                end: Math.max(bandStart, bandEnd),
+                invert: growsPositive ? 0 : 1,
+              };
+              if (wipeInfo.end <= wipeInfo.start) {
+                wipeInfo.end = wipeInfo.start + 0.0001;
+              }
             }
-
-            groupStart = groupEnd;
+            glDrawMaskWipe(
+              comp,
+              shape,
+              drawXPx,
+              drawYPx,
+              maskTexture,
+              glMatrix,
+              wipeInfo,
+              op.color,
+              opAlpha,
+              coverage > 0 ? maskOpacity : 0,
+              rotationRad,
+              scaleAmt,
+              null,
+              resolveMaskTiling(state),
+              dimensionScaleX,
+              dimensionScaleY,
+              !!op.image
+            );
+          }
         }
 
-        const ratio = comp.renderRatio;
-        const fullW = regionW * destScale;
-        const fullH = regionH * destScale;
-        const perspectiveGeometry = state.layout && state.layout.perspectiveGeometry;
-        const bounds = comp.bounds;
-        comp.bounds = null;
-        let cropX = 0;
-        let cropY = 0;
-        let cropEndX = fullW;
-        let cropEndY = fullH;
-        if (bounds && bounds.maxX >= bounds.minX && bounds.maxY >= bounds.minY) {
-            const perspectivePadX = perspectiveGeometry ?
-                (perspectiveGeometry.maxShiftX + perspectiveGeometry.maxCharacterExtent) * destScale : 0;
-            const perspectivePadY = perspectiveGeometry ?
-                (perspectiveGeometry.maxShiftY + perspectiveGeometry.maxCharacterExtent) * destScale : 0;
-            const cropSnap = destScale * 16;
-            const x0 = Math.max(0, Math.floor((bounds.minX - 2 - perspectivePadX) / cropSnap) * cropSnap);
-            const y0 = Math.max(0, Math.floor((bounds.minY - 2 - perspectivePadY) / cropSnap) * cropSnap);
-            const x1 = Math.min(fullW, Math.ceil((bounds.maxX + 2 + perspectivePadX) / cropSnap) * cropSnap);
-            const y1 = Math.min(fullH, Math.ceil((bounds.maxY + 2 + perspectivePadY) / cropSnap) * cropSnap);
-            if (x1 > x0 && y1 > y0) {
-                cropX = x0;
-                cropY = y0;
-                cropEndX = x1;
-                cropEndY = y1;
+        if (op.strike) {
+          const lineWidth =
+            Math.max(1, op.font["font-size"] * 0.06) * destScale;
+          const sy = op.y * destScale;
+          const x0 = (op.x - op.width / 2) * destScale;
+          const x1 = (op.x + op.width / 2) * destScale;
+          if (x1 > x0) {
+            glDrawLineSegment(comp, x0, x1, sy, lineWidth, op.color, opAlpha);
+          }
+        }
+
+        if (op.underline) {
+          const lineWidth =
+            Math.max(1, op.font["font-size"] * 0.06) * destScale;
+          const uy =
+            (op.y + baselineYFromLineCenter + op.font["font-size"] * 0.06) *
+            destScale;
+          const startX = (op.x - op.width / 2) * destScale;
+          const endX = (op.x + op.width / 2) * destScale;
+          if (hasRotation) {
+            if (endX > startX)
+              glDrawLineSegment(
+                comp,
+                startX,
+                endX,
+                uy,
+                lineWidth,
+                op.color,
+                opAlpha
+              );
+          } else {
+            drawUnderlineSegmentsGL(
+              comp,
+              shape,
+              Math.round(drawXPx),
+              Math.round(drawYPx),
+              startX,
+              endX,
+              uy,
+              lineWidth,
+              op.color,
+              opAlpha
+            );
+          }
+        }
+
+        comp.fx = null;
+      }
+
+      groupStart = groupEnd;
+    }
+
+    const ratio = comp.renderRatio;
+    const fullW = regionW * destScale;
+    const fullH = regionH * destScale;
+    const perspectiveGeometry =
+      state.layout && state.layout.perspectiveGeometry;
+    const bounds = comp.bounds;
+    comp.bounds = null;
+    let cropX = 0;
+    let cropY = 0;
+    let cropEndX = fullW;
+    let cropEndY = fullH;
+    if (bounds && bounds.maxX >= bounds.minX && bounds.maxY >= bounds.minY) {
+      const perspectivePadX = perspectiveGeometry
+        ? (perspectiveGeometry.maxShiftX +
+            perspectiveGeometry.maxCharacterExtent) *
+          destScale
+        : 0;
+      const perspectivePadY = perspectiveGeometry
+        ? (perspectiveGeometry.maxShiftY +
+            perspectiveGeometry.maxCharacterExtent) *
+          destScale
+        : 0;
+      const cropSnap = destScale * 16;
+      const x0 = Math.max(
+        0,
+        Math.floor((bounds.minX - 2 - perspectivePadX) / cropSnap) * cropSnap
+      );
+      const y0 = Math.max(
+        0,
+        Math.floor((bounds.minY - 2 - perspectivePadY) / cropSnap) * cropSnap
+      );
+      const x1 = Math.min(
+        fullW,
+        Math.ceil((bounds.maxX + 2 + perspectivePadX) / cropSnap) * cropSnap
+      );
+      const y1 = Math.min(
+        fullH,
+        Math.ceil((bounds.maxY + 2 + perspectivePadY) / cropSnap) * cropSnap
+      );
+      if (x1 > x0 && y1 > y0) {
+        cropX = x0;
+        cropY = y0;
+        cropEndX = x1;
+        cropEndY = y1;
+      }
+    }
+    const srcX = Math.floor(cropX * ratio + 1e-6);
+    const srcY = Math.floor(cropY * ratio + 1e-6);
+    const srcEndX = Math.min(pixelW, Math.ceil(cropEndX * ratio - 1e-6));
+    const srcEndY = Math.min(pixelH, Math.ceil(cropEndY * ratio - 1e-6));
+    const outW = Math.max(1, srcEndX - srcX);
+    const outH = Math.max(1, srcEndY - srcY);
+    const output = getStateOutputCanvas(state);
+    if (output.canvas.width !== outW || output.canvas.height !== outH) {
+      output.canvas.width = outW;
+      output.canvas.height = outH;
+    }
+    output.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    output.ctx.clearRect(0, 0, outW, outH);
+    output.ctx.drawImage(comp.canvas, srcX, srcY, outW, outH, 0, 0, outW, outH);
+    output.serial = (output.serial || 0) + 1;
+    output.uri = "";
+    output.uriJob = null;
+    lastCompositeCrop.x = regionX + srcX / renderScale;
+    lastCompositeCrop.y = regionY + srcY / renderScale;
+    lastCompositeCrop.scale = renderScale;
+    return output.canvas;
+  }
+
+  function drawUnderlineSegmentsGL(
+    comp,
+    glyph,
+    glyphX,
+    glyphY,
+    startX,
+    endX,
+    y,
+    lineWidth,
+    color,
+    alpha
+  ) {
+    const stroke = (x1, x2) => {
+      if (x2 <= x1) return;
+      glDrawLineSegment(comp, x1, x2, y, lineWidth, color, alpha);
+    };
+    try {
+      const w = glyph.canvas.width;
+      const rowStart = Math.max(0, Math.floor(y - glyphY - lineWidth / 2));
+      const rowEnd = Math.min(
+        glyph.canvas.height - 1,
+        Math.ceil(y - glyphY + lineWidth / 2)
+      );
+      const columnStart = Math.max(0, Math.floor(startX - glyphX));
+      const columnEnd = Math.min(w - 1, Math.ceil(endX - glyphX));
+      const ink = getGlyphInkBand(glyph, rowStart, rowEnd);
+      const padding = Math.max(1, Math.ceil(lineWidth / 2) + 1);
+      let segmentStart = startX;
+      let px = columnStart;
+      while (px <= columnEnd) {
+        if (!ink[px]) {
+          px++;
+          continue;
+        }
+        const inkStart = px;
+        while (px <= columnEnd && ink[px]) px++;
+        const skipStart = Math.max(startX, glyphX + inkStart - padding);
+        const skipEnd = Math.min(endX, glyphX + px + padding);
+        stroke(segmentStart, skipStart);
+        segmentStart = Math.max(segmentStart, skipEnd);
+      }
+      stroke(segmentStart, endX);
+    } catch (e) {
+      stroke(startX, endX);
+    }
+  }
+
+  function buildVirtualHull(state, anchorX, anchorY) {
+    const info = state.cullBounds;
+    if (!info) return null;
+    const offsetX = anchorX - info.anchorX - 0.5;
+    const offsetY = anchorY - info.anchorY - 0.5;
+    const x0 = info.x0 + offsetX;
+    const x1 = info.x1 + offsetX;
+    const y0 = info.y0 + offsetY;
+    const y1 = info.y1 + offsetY;
+    return [
+      [x0, y0],
+      [x0, y1],
+      [x1, y1],
+      [x1, y0],
+    ];
+  }
+
+  function cloneHull(hull) {
+    return hull.map((point) => [point[0], point[1]]);
+  }
+
+  function installVirtualHull(renderer) {
+    if (renderer.irisHullInstalled) return;
+    const original = renderer._getConvexHullPointsForDrawable;
+    if (typeof original !== "function") return;
+    renderer.irisHullInstalled = true;
+    renderer._getConvexHullPointsForDrawable = function (drawableID) {
+      const drawable = this._allDrawables[drawableID];
+      const skin = drawable && drawable.skin;
+      if (skin && skin.irisVirtualHull) return cloneHull(skin.irisVirtualHull);
+      return original.call(this, drawableID);
+    };
+  }
+
+  function isTextDrawable(renderer, drawableID) {
+    const drawable = renderer._allDrawables[drawableID];
+    if (!drawable) return false;
+    let target = drawable.irisTarget;
+    if (!target || target.drawableID !== drawableID) {
+      target =
+        runtime.targets.find(
+          (candidate) => candidate.drawableID === drawableID
+        ) || null;
+      drawable.irisTarget = target;
+      if (!target) return false;
+    }
+    if (target.getCustomState(stateKey)) return true;
+    const original =
+      target.sprite && target.sprite.clones ? target.sprite.clones[0] : null;
+    return (
+      !!original && original !== target && !!original.getCustomState(stateKey)
+    );
+  }
+
+  function installFencePatch(renderer) {
+    if (!renderer || renderer.irisFenceInstalled) return;
+    const original = renderer.getFencedPositionOfDrawable;
+    if (typeof original !== "function") return;
+    renderer.irisFenceInstalled = true;
+    renderer.getFencedPositionOfDrawable = function (drawableID, position) {
+      if (isTextDrawable(this, drawableID)) return [position[0], position[1]];
+      return original.call(this, drawableID, position);
+    };
+  }
+
+  function installLinearFiltering(skin, state) {
+    skin.useNearest = function (scale) {
+      if (!state.smoothing) return true;
+      const s = Math.max(Math.abs(scale[0]), Math.abs(scale[1]));
+      return s >= (skin._costumeResolution || destScale) * 100 - 5;
+    };
+  }
+
+  function pushCanvasToDrawable(
+    target,
+    canvas,
+    width,
+    height,
+    anchorX,
+    anchorY,
+    resolution
+  ) {
+    const startTime = perfStart();
+    try {
+      pushCanvasToDrawableNow(
+        target,
+        canvas,
+        width,
+        height,
+        anchorX,
+        anchorY,
+        resolution
+      );
+    } finally {
+      perfEnd("render.pushSkin", startTime);
+    }
+  }
+
+  function pushCanvasToDrawableNow(
+    target,
+    canvas,
+    width,
+    height,
+    anchorX,
+    anchorY,
+    resolution
+  ) {
+    const state = getState(target);
+    const rotationCenter = [
+      anchorX != null ? anchorX : width / 2,
+      anchorY != null ? anchorY : height / 2,
+    ];
+    const virtualHull = buildVirtualHull(
+      state,
+      rotationCenter[0],
+      rotationCenter[1]
+    );
+    if (virtualHull) installVirtualHull(renderer);
+    canvas.reusable = false;
+
+    if (state.skinId === null) {
+      const BitmapSkin = renderer.exports.BitmapSkin;
+      const skinId = renderer._nextSkinId++;
+      const skin = new BitmapSkin(skinId, renderer);
+      installLinearFiltering(skin, state);
+      renderer._allSkins[skinId] = skin;
+      state.skinId = skinId;
+      skin.setBitmap(canvas, resolution || destScale, rotationCenter);
+    } else {
+      renderer.updateBitmapSkin(
+        state.skinId,
+        canvas,
+        resolution || destScale,
+        rotationCenter
+      );
+      const current = renderer._allSkins[state.skinId];
+      if (
+        current &&
+        !Object.prototype.hasOwnProperty.call(current, "useNearest")
+      ) {
+        installLinearFiltering(current, state);
+      }
+    }
+    const drawable = renderer._allDrawables[target.drawableID];
+    const skin = renderer._allSkins[state.skinId];
+    if (skin) skin.irisVirtualHull = virtualHull;
+    if (!drawable || drawable.skin !== skin) {
+      renderer.updateDrawableSkinId(target.drawableID, state.skinId);
+    }
+    if (drawable && virtualHull)
+      drawable.setConvexHullPoints(cloneHull(virtualHull));
+    runtime.requestRedraw();
+  }
+
+  function clearTarget(target) {
+    const state = getState(target);
+    state.visible = false;
+    state.revealToken++;
+    state.isTyping = false;
+    clearTypingBox(state);
+    state.paintDirty = true;
+    state.paintFingerprint = null;
+    state.charMasks = {};
+    state.charMasksVersion++;
+    state.charMaskGeometryVersion++;
+    const costume = target.getCurrentCostume();
+    if (costume) {
+      renderer.updateDrawableSkinId(target.drawableID, costume.skinId);
+      if (state.skinId !== null) {
+        if (renderer._allSkins[state.skinId])
+          renderer.destroySkin(state.skinId);
+        state.skinId = null;
+      }
+      releaseStateOutputCanvas(state);
+      runtime.requestRedraw();
+    }
+  }
+
+  function startTypingCharacterHat(target, char, index) {
+    const current = {
+      char,
+      index,
+    };
+    target._irisTypingChar = current;
+    const threads = runtime.startHats(
+      "g1nxIrisText_onCharacterType",
+      null,
+      target
+    );
+    if (Array.isArray(threads)) {
+      for (const thread of threads) {
+        thread._irisChar = current;
+      }
+    }
+    target._irisTypingChar = null;
+  }
+
+  function startTypingFinishedHat(target) {
+    runtime.startHats("g1nxIrisText_onTypingFinished", null, target);
+  }
+
+  function startCharAnimationFinishedHat(target) {
+    runtime.startHats("g1nxIrisText_onCharAnimationFinished", null, target);
+  }
+
+  function taggedCharacterIndices(target, tag) {
+    const state = getState(target);
+    const shapeKey = getShapeKey(state);
+    let cache = state.taggedIndicesCache;
+    if (!cache || state.taggedIndicesCacheKey !== shapeKey) {
+      cache = new Map();
+      state.taggedIndicesCache = cache;
+      state.taggedIndicesCacheKey = shapeKey;
+    }
+    let indices = cache.get(tag);
+    if (indices) return indices;
+
+    const chars = parseRichText(state.rawText, state.baseStyle);
+    indices = [];
+    for (let index = 0; index < chars.length; index++) {
+      if (chars[index].tags.includes(tag)) indices.push(index);
+    }
+    cache.set(tag, indices);
+    return indices;
+  }
+
+  function taggedCharacterEntries(target, tag) {
+    const state = getState(target);
+    const shapeKey = getShapeKey(state);
+    let cache = state.taggedEntriesCache;
+    if (!cache || state.taggedEntriesCacheKey !== shapeKey) {
+      cache = new Map();
+      state.taggedEntriesCache = cache;
+      state.taggedEntriesCacheKey = shapeKey;
+    }
+    let entries = cache.get(tag);
+    if (entries) return entries;
+
+    const chars = parseRichText(state.rawText, state.baseStyle);
+    entries = [];
+    for (let index = 0; index < chars.length; index++) {
+      const position = chars[index].tags.lastIndexOf(tag);
+      if (position === -1) continue;
+      const data = (chars[index].tagData || [])[position];
+      entries.push({ index, data: data === undefined ? "" : data });
+    }
+    cache.set(tag, entries);
+    return entries;
+  }
+
+  function charLineIndices(target) {
+    const state = getState(target);
+    const shapeKey = getShapeKey(state);
+    if (
+      state.charLineIndicesCache &&
+      state.charLineIndicesCacheKey === shapeKey
+    ) {
+      return state.charLineIndicesCache;
+    }
+    const chars = parseRichText(state.rawText, state.baseStyle);
+    const indices = [];
+    let line = 1;
+    for (let index = 0; index < chars.length; index++) {
+      if (chars[index].char === "\n") {
+        line++;
+        continue;
+      }
+      indices.push({ charIndex: index, line });
+    }
+    state.charLineIndicesCache = indices;
+    state.charLineIndicesCacheKey = shapeKey;
+    return indices;
+  }
+
+  const wordSplitRe = /\S+/g;
+
+  function wordSpans(target) {
+    const state = getState(target);
+    const shapeKey = getShapeKey(state);
+    if (state.wordSpansCache && state.wordSpansCacheKey === shapeKey) {
+      return state.wordSpansCache;
+    }
+    const plain = stripMarkup(state.rawText);
+    const spans = [];
+    wordSplitRe.lastIndex = 0;
+    let match;
+    while ((match = wordSplitRe.exec(plain)) !== null) {
+      spans.push({
+        text: match[0],
+        index: match.index,
+        charIndex: match.index + 1,
+      });
+    }
+    state.wordSpansCache = spans;
+    state.wordSpansCacheKey = shapeKey;
+    return spans;
+  }
+
+  class IrisText {
+    constructor() {
+      this._onTargetRemoved = this._onTargetRemoved.bind(this);
+      this._onProjectStopAll = this._onProjectStopAll.bind(this);
+      this._onRuntimePaused = this._onRuntimePaused.bind(this);
+      this._onRuntimeUnpaused = this._onRuntimeUnpaused.bind(this);
+      if (runtime.ext_irisText && runtime.ext_irisText !== this) {
+        runtime.removeListener(
+          "targetWasRemoved",
+          runtime.ext_irisText._onTargetRemoved
+        );
+        runtime.removeListener(
+          "PROJECT_STOP_ALL",
+          runtime.ext_irisText._onProjectStopAll
+        );
+        if (typeof runtime.ext_irisText._onRuntimePaused === "function")
+          runtime.removeListener(
+            "RUNTIME_PAUSED",
+            runtime.ext_irisText._onRuntimePaused
+          );
+        if (typeof runtime.ext_irisText._onRuntimeUnpaused === "function")
+          runtime.removeListener(
+            "RUNTIME_UNPAUSED",
+            runtime.ext_irisText._onRuntimeUnpaused
+          );
+        if (typeof runtime.ext_irisText._destroyGlyphWorker === "function")
+          runtime.ext_irisText._destroyGlyphWorker();
+      }
+      runtime.on("targetWasRemoved", this._onTargetRemoved);
+      runtime.on("PROJECT_STOP_ALL", this._onProjectStopAll);
+      if (Scratch.extensions.isPenguinMod) {
+        runtime.on("RUNTIME_PAUSED", this._onRuntimePaused);
+        runtime.on("RUNTIME_UNPAUSED", this._onRuntimeUnpaused);
+      }
+      runtime.ext_irisText = this;
+      installFencePatch(renderer);
+      if (typeof runtime.registerCompiledExtensionBlocks === "function") {
+        runtime.registerCompiledExtensionBlocks(
+          "irisText",
+          this.getCompileInfo()
+        );
+      }
+      ensurePreDrawHook();
+      startGlyphWorker();
+      startupWarmup();
+    }
+
+    _onRuntimePaused() {
+      if (charAnimationsPausedAt !== null) return;
+      charAnimationsPausedAt = nowMs();
+      releaseAnimationTicker();
+    }
+
+    _onRuntimeUnpaused() {
+      if (charAnimationsPausedAt === null) return;
+      const pausedDuration = nowMs() - charAnimationsPausedAt;
+      for (const anim of charAnimations.values())
+        anim.startTime += pausedDuration;
+      charAnimationsPausedAt = null;
+      ensureAnimationTicker();
+    }
+
+    setPerfEnabled(enabled) {
+      perf.enabled = Scratch.Cast.toBoolean(enabled);
+    }
+
+    resetPerf() {
+      perf.stats.clear();
+    }
+
+    getPerfReport() {
+      return perfReport();
+    }
+
+    setGlyphWorkerEnabled(enabled) {
+      setGlyphWorkerEnabled(enabled);
+    }
+
+    getGlyphWorkerStatus() {
+      return glyphWorkerStatus();
+    }
+
+    _destroyGlyphWorker() {
+      destroyGlyphWorker();
+    }
+
+    *_repeatCompiledTag(tagInput, func, thread, target, stage) {
+      const tag = Scratch.Cast.toString(tagInput).toLowerCase();
+      const indices = taggedCharacterIndices(target, tag);
+      const rootFrame = thread.stackFrames[0];
+      rootFrame.irisTagCharacterNumber = 0;
+
+      for (const index of indices) {
+        rootFrame.irisTagCharacterNumber = index + 1;
+        yield* func(thread, target, runtime, stage);
+      }
+    }
+
+    *_repeatCompiledTagData(tagInput, func, thread, target, stage) {
+      const tag = Scratch.Cast.toString(tagInput).toLowerCase();
+      const entries = taggedCharacterEntries(target, tag);
+      const rootFrame = thread.stackFrames[0];
+      rootFrame.irisTagCharacterNumber = 0;
+      rootFrame.irisTagData = "";
+
+      for (const entry of entries) {
+        rootFrame.irisTagCharacterNumber = entry.index + 1;
+        rootFrame.irisTagData = entry.data;
+        yield* func(thread, target, runtime, stage);
+      }
+    }
+
+    *_repeatCompiledCharInLine(func, thread, target, stage) {
+      const entries = charLineIndices(target);
+      const rootFrame = thread.stackFrames[0];
+      rootFrame.irisTagCharacterNumber = 0;
+      rootFrame.irisLineNumber = 0;
+
+      for (const entry of entries) {
+        rootFrame.irisTagCharacterNumber = entry.charIndex + 1;
+        rootFrame.irisLineNumber = entry.line;
+        yield* func(thread, target, runtime, stage);
+      }
+    }
+
+    *_repeatCompiledWord(func, thread, target, stage) {
+      const words = wordSpans(target);
+      const rootFrame = thread.stackFrames[0];
+      rootFrame.irisWordNumber = 0;
+      rootFrame.irisWordValue = "";
+      rootFrame.irisTagCharacterNumber = 0;
+
+      for (let i = 0; i < words.length; i++) {
+        rootFrame.irisWordNumber = i + 1;
+        rootFrame.irisWordValue = words[i].text;
+        rootFrame.irisTagCharacterNumber = words[i].charIndex;
+        yield* func(thread, target, runtime, stage);
+      }
+    }
+
+    getCompileInfo() {
+      const info = {
+        ir: {
+          repeatForTag: (generator, block) => ({
+            kind: "stack",
+            tag: generator.descendInputOfBlock(block, "TAG"),
+            substack: generator.descendSubstack(block, "SUBSTACK"),
+          }),
+          repeatForTagData: (generator, block) => ({
+            kind: "stack",
+            tag: generator.descendInputOfBlock(block, "TAG"),
+            substack: generator.descendSubstack(block, "SUBSTACK"),
+          }),
+          currentTagData: () => ({
+            kind: "input",
+          }),
+          repeatForCharInLine: (generator, block) => ({
+            kind: "stack",
+            substack: generator.descendSubstack(block, "SUBSTACK"),
+          }),
+          repeatForEachWord: (generator, block) => ({
+            kind: "stack",
+            substack: generator.descendSubstack(block, "SUBSTACK"),
+          }),
+          currentCharValue: () => ({
+            kind: "input",
+          }),
+          currentCharIndex: () => ({
+            kind: "input",
+          }),
+          currentLineIndex: () => ({
+            kind: "input",
+          }),
+          currentWordIndex: () => ({
+            kind: "input",
+          }),
+          currentWordValue: () => ({
+            kind: "input",
+          }),
+        },
+        js: {
+          repeatForTag: (node, compiler, imports) => {
+            const temp = compiler.source;
+            compiler.source = "(function*(thread, target, runtime, stage) {\n";
+            if (node.substack) {
+              compiler.descendStack(node.substack, new imports.Frame(false));
             }
-        }
-        const srcX = Math.floor(cropX * ratio + 1e-6);
-        const srcY = Math.floor(cropY * ratio + 1e-6);
-        const srcEndX = Math.min(pixelW, Math.ceil(cropEndX * ratio - 1e-6));
-        const srcEndY = Math.min(pixelH, Math.ceil(cropEndY * ratio - 1e-6));
-        const outW = Math.max(1, srcEndX - srcX);
-        const outH = Math.max(1, srcEndY - srcY);
-        if (comp.outputCanvas.width !== outW || comp.outputCanvas.height !== outH) {
-            comp.outputCanvas.width = outW;
-            comp.outputCanvas.height = outH;
-        }
-        comp.outputCtx.setTransform(1, 0, 0, 1, 0, 0);
-        comp.outputCtx.clearRect(0, 0, outW, outH);
-        comp.outputCtx.drawImage(comp.canvas, srcX, srcY, outW, outH, 0, 0, outW, outH);
-        lastCompositeCrop.x = regionX + srcX / renderScale;
-        lastCompositeCrop.y = regionY + srcY / renderScale;
-        lastCompositeCrop.scale = renderScale;
-        return comp.outputCanvas;
-    }
-
-    function drawUnderlineSegmentsGL(comp, glyph, glyphX, glyphY, startX, endX, y, lineWidth, color, alpha) {
-        const stroke = (x1, x2) => {
-            if (x2 <= x1) return;
-            glDrawLineSegment(comp, x1, x2, y, lineWidth, color, alpha);
-        };
-        try {
-            const w = glyph.canvas.width;
-            const rowStart = Math.max(0, Math.floor(y - glyphY - lineWidth / 2));
-            const rowEnd = Math.min(glyph.canvas.height - 1, Math.ceil(y - glyphY + lineWidth / 2));
-            const columnStart = Math.max(0, Math.floor(startX - glyphX));
-            const columnEnd = Math.min(w - 1, Math.ceil(endX - glyphX));
-            const ink = getGlyphInkBand(glyph, rowStart, rowEnd);
-            const padding = Math.max(1, Math.ceil(lineWidth / 2) + 1);
-            let segmentStart = startX;
-            let px = columnStart;
-            while (px <= columnEnd) {
-                if (!ink[px]) { px++; continue; }
-                const inkStart = px;
-                while (px <= columnEnd && ink[px]) px++;
-                const skipStart = Math.max(startX, glyphX + inkStart - padding);
-                const skipEnd = Math.min(endX, glyphX + px + padding);
-                stroke(segmentStart, skipStart);
-                segmentStart = Math.max(segmentStart, skipEnd);
+            compiler.source += "})";
+            const funcExpr = compiler.source;
+            compiler.source = temp;
+            compiler.source += `yield* runtime.ext_irisText._repeatCompiledTag(${compiler.descendInput(node.tag).asString()}, ${funcExpr}, thread, target, stage);\n`;
+          },
+          repeatForTagData: (node, compiler, imports) => {
+            const temp = compiler.source;
+            compiler.source = "(function*(thread, target, runtime, stage) {\n";
+            if (node.substack) {
+              compiler.descendStack(node.substack, new imports.Frame(false));
             }
-            stroke(segmentStart, endX);
-        } catch (e) {
-            stroke(startX, endX);
-        }
-    }
-
-    function getVirtualTextBounds(state, drawable) {
-        const info = state.cullBounds;
-        if (!info || !drawable._position || !drawable._scale || !Number.isFinite(drawable._direction)) return null;
-        const scaleX = drawable._scale[0] / 100;
-        const scaleY = drawable._scale[1] / 100;
-        if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY)) return null;
-        const angle = (90 - drawable._direction) * Math.PI / 180;
-        const cos = Math.cos(angle);
-        const sin = Math.sin(angle);
-        let left = Infinity;
-        let right = -Infinity;
-        let bottom = Infinity;
-        let top = -Infinity;
-        for (let corner = 0; corner < 4; corner++) {
-            const vx = ((corner & 1 ? info.docW : 0) - info.anchorX) * scaleX;
-            const vy = -((corner & 2 ? info.docH : 0) - info.anchorY) * scaleY;
-            const x = drawable._position[0] + vx * cos - vy * sin;
-            const y = drawable._position[1] + vx * sin + vy * cos;
-            if (x < left) left = x;
-            if (x > right) right = x;
-            if (y < bottom) bottom = y;
-            if (y > top) top = y;
-        }
-        if (!Number.isFinite(left) || !Number.isFinite(right) || !Number.isFinite(bottom) || !Number.isFinite(top)) return null;
-        return { left, right, bottom, top };
-    }
-
-    function installCullFenceBounds(skin, state) {
-        skin.getFenceBounds = function(drawable, result) {
-            const rect = drawable.getAABB(result);
-            const bounds = getVirtualTextBounds(state, drawable);
-            if (bounds) rect.initFromBounds(bounds.left, bounds.right, bounds.bottom, bounds.top);
-            return rect;
-        };
-    }
-
-    // the reason this exists is because culling was interfering with the Scratch renderer. i couldnt find another way of fixing it... so this is what you get
-    function installCullDrawableBounds(target, drawable) {
-        if (drawable.irisCullBounds) return;
-        const proto = Object.getPrototypeOf(drawable);
-        if (!proto || typeof proto.getFastBounds !== 'function' || typeof proto.getAABB !== 'function') return;
-        drawable.irisCullBounds = true;
-        drawable.getFastBounds = function(result) {
-            const state = target.getCustomState(stateKey);
-            const bounds = state && state.cullBounds ? getVirtualTextBounds(state, this) : null;
-            if (!bounds) return proto.getFastBounds.call(this, result);
-            const rect = proto.getAABB.call(this, result);
-            rect.initFromBounds(bounds.left, bounds.right, bounds.bottom, bounds.top);
-            return rect;
-        };
-    }
-
-    function installLinearFiltering(skin, state) {
-        skin.useNearest = function(scale) {
-            if (!state.smoothing) return true;
-            const s = Math.max(Math.abs(scale[0]), Math.abs(scale[1]));
-            return s >= ((skin._costumeResolution || destScale) * 100 - 5);
-        };
-    }
-
-    function pushCanvasToDrawable(target, canvas, width, height, anchorX, anchorY, resolution) {
-        const startTime = perfStart();
-        try {
-            pushCanvasToDrawableNow(target, canvas, width, height, anchorX, anchorY, resolution);
-        } finally {
-            perfEnd('render.pushSkin', startTime);
-        }
-    }
-
-    function pushCanvasToDrawableNow(target, canvas, width, height, anchorX, anchorY, resolution) {
-        const state = getState(target);
-        const renderer = runtime.renderer;
-        if (!renderer) return;
-        const rotationCenter = [
-            anchorX != null ? anchorX : width / 2,
-            anchorY != null ? anchorY : height / 2
-        ];
-        canvas.reusable = false;
-
-        if (state.skinId === null) {
-            const BitmapSkin = renderer.exports.BitmapSkin;
-            const skinId = renderer._nextSkinId++;
-            const skin = new BitmapSkin(skinId, renderer);
-            installLinearFiltering(skin, state);
-            installCullFenceBounds(skin, state);
-            skin.setBitmap(canvas, resolution || destScale, rotationCenter);
-            renderer._allSkins[skinId] = skin;
-            state.skinId = skinId;
-        } else {
-            renderer.updateBitmapSkin(state.skinId, canvas, resolution || destScale, rotationCenter);
-            const current = renderer._allSkins[state.skinId];
-            if (current && !Object.prototype.hasOwnProperty.call(current, 'useNearest')) {
-                installLinearFiltering(current, state);
+            compiler.source += "})";
+            const funcExpr = compiler.source;
+            compiler.source = temp;
+            compiler.source += `yield* runtime.ext_irisText._repeatCompiledTagData(${compiler.descendInput(node.tag).asString()}, ${funcExpr}, thread, target, stage);\n`;
+          },
+          currentTagData: (node, compiler, imports) => {
+            return new imports.TypedInput(
+              '(thread && thread.stackFrames[0] && thread.stackFrames[0].irisTagData !== undefined ? thread.stackFrames[0].irisTagData : "")',
+              imports.TYPE_STRING
+            );
+          },
+          repeatForCharInLine: (node, compiler, imports) => {
+            const temp = compiler.source;
+            compiler.source = "(function*(thread, target, runtime, stage) {\n";
+            if (node.substack) {
+              compiler.descendStack(node.substack, new imports.Frame(false));
             }
-            if (current && !Object.prototype.hasOwnProperty.call(current, 'getFenceBounds')) {
-                installCullFenceBounds(current, state);
+            compiler.source += "})";
+            const funcExpr = compiler.source;
+            compiler.source = temp;
+            compiler.source += `yield* runtime.ext_irisText._repeatCompiledCharInLine(${funcExpr}, thread, target, stage);\n`;
+          },
+          repeatForEachWord: (node, compiler, imports) => {
+            const temp = compiler.source;
+            compiler.source = "(function*(thread, target, runtime, stage) {\n";
+            if (node.substack) {
+              compiler.descendStack(node.substack, new imports.Frame(false));
             }
+            compiler.source += "})";
+            const funcExpr = compiler.source;
+            compiler.source = temp;
+            compiler.source += `yield* runtime.ext_irisText._repeatCompiledWord(${funcExpr}, thread, target, stage);\n`;
+          },
+          currentCharValue: (node, compiler, imports) => {
+            return new imports.TypedInput(
+              '(thread && thread._irisChar ? thread._irisChar.char : (target && target._irisTypingChar ? target._irisTypingChar.char : ""))',
+              imports.TYPE_STRING
+            );
+          },
+          currentCharIndex: (node, compiler, imports) => {
+            return new imports.TypedInput(
+              "(thread && thread.stackFrames[0] && thread.stackFrames[0].irisTagCharacterNumber !== undefined ? thread.stackFrames[0].irisTagCharacterNumber : (thread && thread._irisChar ? thread._irisChar.index + 1 : (target && target._irisTypingChar ? target._irisTypingChar.index + 1 : 0)))",
+              imports.TYPE_NUMBER
+            );
+          },
+          currentLineIndex: (node, compiler, imports) => {
+            return new imports.TypedInput(
+              "(thread && thread.stackFrames[0] && thread.stackFrames[0].irisLineNumber !== undefined ? thread.stackFrames[0].irisLineNumber : 0)",
+              imports.TYPE_NUMBER
+            );
+          },
+          currentWordIndex: (node, compiler, imports) => {
+            return new imports.TypedInput(
+              "(thread && thread.stackFrames[0] && thread.stackFrames[0].irisWordNumber !== undefined ? thread.stackFrames[0].irisWordNumber : 0)",
+              imports.TYPE_NUMBER
+            );
+          },
+          currentWordValue: (node, compiler, imports) => {
+            return new imports.TypedInput(
+              '(thread && thread.stackFrames[0] && thread.stackFrames[0].irisWordValue !== undefined ? thread.stackFrames[0].irisWordValue : "")',
+              imports.TYPE_STRING
+            );
+          },
+        },
+      };
+      for (const section of [info.ir, info.js]) {
+        for (const opcode of Object.keys(section)) {
+          section[opcode + "_nitrobolt"] = section[opcode];
         }
-        const drawable = renderer._allDrawables[target.drawableID];
-        if (drawable && state.cullBounds) installCullDrawableBounds(target, drawable);
-        const skin = renderer._allSkins[state.skinId];
-        if (!drawable || drawable.skin !== skin) {
-            renderer.updateDrawableSkinId(target.drawableID, state.skinId);
-        }
-        runtime.requestRedraw();
+      }
+      return info;
     }
 
-    function clearTarget(target) {
-        const state = getState(target);
-        state.visible = false;
+    _onTargetRemoved(target) {
+      glyphWorker.waiters.delete(target);
+      const state = target.getCustomState(stateKey);
+      if (state && state.skinId !== null) {
+        renderer.destroySkin(state.skinId);
+        state.skinId = null;
+      }
+      if (state) releaseStateOutputCanvas(state);
+      clearCharAnimationsForTarget(target.id);
+      if (!charAnimations.size) releaseAnimationTicker();
+    }
+
+    _onProjectStopAll() {
+      runtime.targets.forEach((t) => {
+        const state = t.getCustomState(stateKey);
+        if (state) state.isTyping = false;
+      });
+      charAnimations.clear();
+      charAnimationsByTarget.clear();
+      releaseAnimationTicker();
+    }
+
+    getInfo() {
+      const nitroBolt = Scratch.extensions.isNitroBolt;
+      return {
+        id: "g1nxIrisText",
+        name: Scratch.translate("Iris Text"),
+        docsURI: "https://hackmd.io/@Gen1x01/iris-text",
+        color1: colorPrimary,
+        color2: colorSecondary,
+        color3: colorTertiary,
+        blockIconURI: blockIconURI,
+        blocks: [
+          {
+            blockType: Scratch.BlockType.LABEL,
+            text: Scratch.translate("Display"),
+          },
+          {
+            opcode: "setText",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("show text [TEXT]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: defaultText,
+              },
+            },
+          },
+          {
+            opcode: "appendText",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("append text [TEXT]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: " - This is extra text!",
+              },
+            },
+          },
+          {
+            opcode: "addLine",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("add line [TEXT]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "This is another line!",
+              },
+            },
+          },
+          {
+            opcode: "clearText",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("show sprite (hide text)"),
+          },
+          {
+            opcode: "renderNow",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("refresh text"),
+          },
+          {
+            blockType: Scratch.BlockType.LABEL,
+            text: Scratch.translate("Style"),
+          },
+          {
+            opcode: "setBaseColor",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set text color to [COLOR]"),
+            arguments: {
+              COLOR: {
+                type: Scratch.ArgumentType.COLOR,
+              },
+            },
+          },
+          {
+            opcode: "setBaseSize",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set text size to [SIZE]"),
+            arguments: {
+              SIZE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 32,
+              },
+            },
+          },
+          {
+            opcode: "setFont",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set font to [FONT]"),
+            arguments: {
+              FONT: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "FONT",
+                defaultValue: handwritingId,
+              },
+            },
+          },
+          {
+            opcode: "setAlign",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("align text [ALIGN]"),
+            arguments: {
+              ALIGN: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ALIGN",
+                defaultValue: "center",
+              },
+            },
+          },
+          {
+            opcode: "setSmoothing",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("smoothing [ENABLED]"),
+            hideFromPalette: true,
+            arguments: {
+              ENABLED: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ONOFF",
+                defaultValue: "on",
+              },
+            },
+          },
+          {
+            opcode: "setSmoothingForThisSprite",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("turn smoothing [ENABLED] for [SPRITE]"),
+            arguments: {
+              ENABLED: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ONOFF",
+                defaultValue: "on",
+              },
+              SPRITE: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "SPRITE",
+                defaultValue: "_myself_",
+              },
+            },
+          },
+          {
+            opcode: "setGlobalTextResolution",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set text resolution [RESOLUTION]"),
+            arguments: {
+              RESOLUTION: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "TEXT_RESOLUTION",
+                defaultValue: "3x",
+              },
+            },
+          },
+          {
+            opcode: "setTextResolutionForSprite",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set text resolution [RESOLUTION] for [SPRITE]"
+            ),
+            arguments: {
+              RESOLUTION: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "SPRITE_TEXT_RESOLUTION",
+                defaultValue: "3x",
+              },
+              SPRITE: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "SPRITE",
+                defaultValue: "_myself_",
+              },
+            },
+          },
+          {
+            opcode: "getTextResolution",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("text resolution for [TARGET]"),
+            arguments: {
+              TARGET: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "TEXT_RESOLUTION_TARGET",
+                defaultValue: "_global_",
+              },
+            },
+          },
+          {
+            opcode: "getTextImageURI",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("text image data URI of [SPRITE]"),
+            arguments: {
+              SPRITE: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "SPRITE",
+                defaultValue: "_myself_",
+              },
+            },
+          },
+          {
+            opcode: "setOffscreenCulling",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "offscreen culling (experimental) [ENABLED]"
+            ),
+            arguments: {
+              ENABLED: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ONOFF",
+                defaultValue: "off",
+              },
+            },
+          },
+          {
+            opcode: "setEmojiMode",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set emoji mode to [MODE]"),
+            arguments: {
+              MODE: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "EMOJI_MODE",
+                defaultValue: "colored",
+              },
+            },
+          },
+          {
+            opcode: "setGrowDownwardOnly",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("grow downward only [ENABLED]"),
+            arguments: {
+              ENABLED: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ONOFF",
+                defaultValue: "off",
+              },
+            },
+          },
+          {
+            blockType: Scratch.BlockType.LABEL,
+            text: Scratch.translate("Typing"),
+          },
+          {
+            opcode: "typeText",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("type [TEXT]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: defaultText,
+              },
+            },
+          },
+          {
+            opcode: "typeNewLine",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("type new line [TEXT]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "This is another line!",
+              },
+            },
+          },
+          {
+            opcode: "typeAppendText",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("type and append [TEXT]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: " - This is extra text!",
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "skipTyping",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("skip typing"),
+          },
+          {
+            opcode: "stopTyping",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("stop typing"),
+          },
+          {
+            opcode: "isTyping",
+            blockType: Scratch.BlockType.BOOLEAN,
+            text: Scratch.translate("is typing?"),
+          },
+          "---",
+          {
+            opcode: "setTypingSpeed",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set typing speed for [GROUP] characters to [SECONDS] seconds"
+            ),
+            arguments: {
+              GROUP: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "TYPING_GROUP",
+                defaultValue: "default",
+              },
+              SECONDS: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0.05,
+              },
+            },
+          },
+          {
+            opcode: "setAllTypingSpeeds",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set typing speed for all categories to [SECONDS] seconds"
+            ),
+            arguments: {
+              SECONDS: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0.05,
+              },
+            },
+          },
+          {
+            opcode: "setCustomTypingSpeed",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set typing speed for custom characters [CHARS] to [SECONDS] seconds"
+            ),
+            arguments: {
+              CHARS: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "…",
+              },
+              SECONDS: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0.2,
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "onCharacterType",
+            blockType: Scratch.BlockType.EVENT,
+            isEdgeActivated: false,
+            shouldRestartExistingThreads: false,
+            text: Scratch.translate("on character type"),
+          },
+          {
+            opcode: "onTypingFinished",
+            blockType: Scratch.BlockType.EVENT,
+            isEdgeActivated: false,
+            shouldRestartExistingThreads: false,
+            text: Scratch.translate("when typing finishes"),
+          },
+          {
+            blockType: Scratch.BlockType.LABEL,
+            text: Scratch.translate("Text Shadow"),
+          },
+          {
+            opcode: "setTextShadowEnabled",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("text shadow [ENABLED]"),
+            arguments: {
+              ENABLED: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ONOFF",
+                defaultValue: "on",
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "setTextShadowColor",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set shadow color to [COLOR]"),
+            arguments: {
+              COLOR: {
+                type: Scratch.ArgumentType.COLOR,
+              },
+            },
+          },
+          {
+            opcode: "setTextShadowOpacity",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set shadow opacity to [PCT] %"),
+            arguments: {
+              PCT: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 50,
+              },
+            },
+          },
+          {
+            opcode: "setTextShadowBlur",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set shadow blur to [BLUR]"),
+            arguments: {
+              BLUR: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 8,
+              },
+            },
+          },
+          {
+            opcode: "setTextShadowOffset",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set shadow offset x [X] y [Y]"),
+            arguments: {
+              X: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 4,
+              },
+              Y: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 4,
+              },
+            },
+          },
+          {
+            blockType: Scratch.BlockType.LABEL,
+            text: Scratch.translate("Text Background"),
+          },
+          {
+            opcode: "setTextBackgroundEnabled",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("text background [ENABLED]"),
+            arguments: {
+              ENABLED: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ONOFF",
+                defaultValue: "on",
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "setTextBackgroundColor",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set text background color to [COLOR]"),
+            arguments: {
+              COLOR: {
+                type: Scratch.ArgumentType.COLOR,
+              },
+            },
+          },
+          {
+            opcode: "setTextBackgroundOpacity",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set text background opacity to [PCT] %"),
+            arguments: {
+              PCT: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 50,
+              },
+            },
+          },
+          {
+            opcode: "setTextBackgroundRadius",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set text background radius to [RADIUS]"),
+            arguments: {
+              RADIUS: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 8,
+              },
+            },
+          },
+          {
+            opcode: "setTextBackgroundPadding",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set text background padding to [PADDING]"),
+            arguments: {
+              PADDING: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 8,
+              },
+            },
+          },
+          {
+            opcode: "setBackgroundBorder",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set background border color to [COLOR] size to [SIZE]"
+            ),
+            arguments: {
+              COLOR: {
+                type: Scratch.ArgumentType.COLOR,
+              },
+              SIZE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 2,
+              },
+            },
+          },
+          {
+            opcode: "setBackgroundBorderColor",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set background border color to [COLOR]"),
+            arguments: {
+              COLOR: {
+                type: Scratch.ArgumentType.COLOR,
+              },
+            },
+          },
+          {
+            opcode: "setBackgroundBorderSize",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set background border size to [SIZE]"),
+            arguments: {
+              SIZE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 2,
+              },
+            },
+          },
+          {
+            opcode: "setBackgroundBorderRoundness",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set background border roundness to [ROUNDNESS] %"
+            ),
+            arguments: {
+              ROUNDNESS: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 100,
+              },
+            },
+          },
+          {
+            blockType: Scratch.BlockType.LABEL,
+            text: Scratch.translate("Text Border"),
+          },
+          {
+            opcode: "setTextBorderEnabled",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("text border [ENABLED]"),
+            arguments: {
+              ENABLED: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ONOFF",
+                defaultValue: "on",
+              },
+            },
+          },
+          {
+            opcode: "setTextBorderColor",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set text border color to [COLOR]"),
+            arguments: {
+              COLOR: {
+                type: Scratch.ArgumentType.COLOR,
+              },
+            },
+          },
+          {
+            opcode: "setTextBorderOpacity",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set text border opacity to [PCT] %"),
+            arguments: {
+              PCT: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 100,
+              },
+            },
+          },
+          {
+            opcode: "setTextBorderSize",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set text border size to [SIZE]"),
+            arguments: {
+              SIZE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 2,
+              },
+            },
+          },
+          {
+            blockType: Scratch.BlockType.LABEL,
+            text: Scratch.translate("Size Constraints"),
+          },
+          {
+            opcode: "setMaxWidth",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set max width to [WIDTH]"),
+            arguments: {
+              WIDTH: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 200,
+              },
+            },
+          },
+          {
+            opcode: "setMaxHeight",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set max height to [HEIGHT]"),
+            arguments: {
+              HEIGHT: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 200,
+              },
+            },
+          },
+          {
+            opcode: "setMaxDimensions",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set max width to [WIDTH] and max height to [HEIGHT]"
+            ),
+            arguments: {
+              WIDTH: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 200,
+              },
+              HEIGHT: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 200,
+              },
+            },
+          },
+          {
+            opcode: "clearMaxDimensions",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("remove max width and height bounds"),
+          },
+          {
+            opcode: "setWordWrap",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("word wrapping [ENABLED]"),
+            arguments: {
+              ENABLED: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ONOFF",
+                defaultValue: "on",
+              },
+            },
+          },
+          {
+            opcode: "setLetterSpacing",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set letter spacing to [SPACE]"),
+            arguments: {
+              SPACE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+            },
+          },
+          {
+            opcode: "setLineHeight",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set line height to [HEIGHT]"),
+            arguments: {
+              HEIGHT: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1.2,
+              },
+            },
+          },
+          {
+            opcode: "setLineHeightUsesDefaultSize",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "line height dependent on default font size [ENABLED]"
+            ),
+            arguments: {
+              ENABLED: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ONOFF",
+                defaultValue: "off",
+              },
+            },
+          },
+          {
+            opcode: "setListingPadding",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("listing padding [ENABLED]"),
+            arguments: {
+              ENABLED: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ONOFF",
+                defaultValue: "on",
+              },
+            },
+          },
+          {
+            blockType: Scratch.BlockType.LABEL,
+            text: Scratch.translate("Settings"),
+          },
+          {
+            opcode: "setMasksToStageCoordinates",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("map masks to stage coordinates [ENABLED]"),
+            arguments: {
+              ENABLED: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ONOFF",
+                defaultValue: "on",
+              },
+            },
+          },
+          {
+            opcode: "exportSettings",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("export settings as JSON"),
+          },
+          {
+            opcode: "applyExportSettings",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "apply JSON export settings [SETTINGS] to [SPRITE]"
+            ),
+            arguments: {
+              SETTINGS: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: '{"version":1}',
+              },
+              SPRITE: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "SPRITE",
+                defaultValue: "_myself_",
+              },
+            },
+          },
+          {
+            blockType: Scratch.BlockType.LABEL,
+            text: Scratch.translate("Image Dictionary"),
+          },
+          {
+            opcode: "setImageEntry",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set image [NAME] to costume [COSTUME]"),
+            arguments: {
+              NAME: { type: Scratch.ArgumentType.STRING, defaultValue: "logo" },
+              COSTUME: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "IMAGE_COSTUME",
+              },
+            },
+          },
+          {
+            opcode: "removeImageEntry",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("remove image [NAME]"),
+            arguments: {
+              NAME: { type: Scratch.ArgumentType.STRING, defaultValue: "logo" },
+            },
+          },
+          {
+            opcode: "setImageEntrySize",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set size of icon [NAME] to [SIZE] %"),
+            arguments: {
+              NAME: { type: Scratch.ArgumentType.STRING, defaultValue: "logo" },
+              SIZE: { type: Scratch.ArgumentType.NUMBER, defaultValue: 100 },
+            },
+          },
+          {
+            opcode: "setDefaultImageSize",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set default icon size to [SIZE] %"),
+            arguments: {
+              SIZE: { type: Scratch.ArgumentType.NUMBER, defaultValue: 100 },
+            },
+          },
+          {
+            opcode: "setImageSmoothing",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("image smoothing [ENABLED]"),
+            arguments: {
+              ENABLED: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ONOFF",
+                defaultValue: "on",
+              },
+            },
+          },
+          {
+            opcode: "imageMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("icon [NAME] at size [SIZE] %"),
+            arguments: {
+              NAME: { type: Scratch.ArgumentType.STRING, defaultValue: "logo" },
+              SIZE: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ICON_SIZE",
+                defaultValue: "default",
+              },
+            },
+          },
+          {
+            opcode: "exportImageDictionary",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("image dictionary as JSON"),
+          },
+          {
+            opcode: "applyImageDictionary",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("load image dictionary JSON [JSON]"),
+            arguments: {
+              JSON: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: '{"version":1,"images":{}}',
+              },
+            },
+          },
+          {
+            blockType: Scratch.BlockType.LABEL,
+            text: Scratch.translate("Tag Loops"),
+          },
+          {
+            opcode: "repeatForTag",
+            blockType: Scratch.BlockType.LOOP,
+            text: Scratch.translate("repeat for blocks in tag [TAG] [CHAR]"),
+            branchCount: 1,
+            hideFromPalette: nitroBolt,
+            arguments: {
+              TAG: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "shake",
+              },
+              CHAR: {
+                type: Scratch.ArgumentType.STRING,
+                fillIn: "currentCharIndex",
+              },
+            },
+          },
+          {
+            opcode: "repeatForTag_nitrobolt",
+            blockType: Scratch.BlockType.LOOP,
+            text: Scratch.translate("repeat for blocks in tag [TAG] [CHAR]"),
+            branchCount: 1,
+            hideFromPalette: !nitroBolt,
+            arguments: {
+              TAG: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "shake",
+              },
+              CHAR: {
+                type: Scratch.ArgumentType.STRING,
+                shadow: "currentCharIndex_nitrobolt",
+              },
+            },
+          },
+          {
+            opcode: "repeatForTagData",
+            blockType: Scratch.BlockType.LOOP,
+            text: Scratch.translate(
+              "repeat for blocks in tag [TAG] [CHAR] [DATA]"
+            ),
+            branchCount: 1,
+            hideFromPalette: nitroBolt,
+            arguments: {
+              TAG: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "shake",
+              },
+              CHAR: {
+                type: Scratch.ArgumentType.STRING,
+                fillIn: "currentCharIndex",
+              },
+              DATA: {
+                type: Scratch.ArgumentType.STRING,
+                fillIn: "currentTagData",
+              },
+            },
+          },
+          {
+            opcode: "repeatForTagData_nitrobolt",
+            blockType: Scratch.BlockType.LOOP,
+            text: Scratch.translate(
+              "repeat for blocks in tag [TAG] [CHAR] [DATA]"
+            ),
+            branchCount: 1,
+            hideFromPalette: !nitroBolt,
+            arguments: {
+              TAG: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "shake",
+              },
+              CHAR: {
+                type: Scratch.ArgumentType.STRING,
+                shadow: "currentCharIndex_nitrobolt",
+              },
+              DATA: {
+                type: Scratch.ArgumentType.STRING,
+                shadow: "currentTagData_nitrobolt",
+              },
+            },
+          },
+          {
+            opcode: "repeatForEachChar",
+            blockType: Scratch.BlockType.LOOP,
+            text: Scratch.translate("repeat for each character [CHAR]"),
+            branchCount: 1,
+            hideFromPalette: nitroBolt,
+            arguments: {
+              CHAR: {
+                type: Scratch.ArgumentType.STRING,
+                fillIn: "currentCharIndex",
+              },
+            },
+          },
+          {
+            opcode: "repeatForEachChar_nitrobolt",
+            blockType: Scratch.BlockType.LOOP,
+            text: Scratch.translate("repeat for each character [CHAR]"),
+            branchCount: 1,
+            hideFromPalette: !nitroBolt,
+            arguments: {
+              CHAR: {
+                type: Scratch.ArgumentType.STRING,
+                shadow: "currentCharIndex_nitrobolt",
+              },
+            },
+          },
+          {
+            opcode: "currentCharIndex",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("character #"),
+            canDragDuplicate: true,
+            hideFromPalette: true,
+          },
+          {
+            opcode: "currentCharIndex_nitrobolt",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("character #"),
+            duplicateOnDrag: true,
+            hideFromPalette: true,
+          },
+          {
+            opcode: "currentTagData",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("tag data"),
+            canDragDuplicate: true,
+            hideFromPalette: true,
+          },
+          {
+            opcode: "currentTagData_nitrobolt",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("tag data"),
+            duplicateOnDrag: true,
+            hideFromPalette: true,
+          },
+          "---",
+          {
+            opcode: "repeatForCharInLine",
+            blockType: Scratch.BlockType.LOOP,
+            text: Scratch.translate(
+              "repeat for each character in line [CHAR] [LINE]"
+            ),
+            branchCount: 1,
+            hideFromPalette: nitroBolt,
+            arguments: {
+              CHAR: {
+                type: Scratch.ArgumentType.STRING,
+                fillIn: "currentCharIndex",
+              },
+              LINE: {
+                type: Scratch.ArgumentType.STRING,
+                fillIn: "currentLineIndex",
+              },
+            },
+          },
+          {
+            opcode: "repeatForCharInLine_nitrobolt",
+            blockType: Scratch.BlockType.LOOP,
+            text: Scratch.translate(
+              "repeat for each character in line [CHAR] [LINE]"
+            ),
+            branchCount: 1,
+            hideFromPalette: !nitroBolt,
+            arguments: {
+              CHAR: {
+                type: Scratch.ArgumentType.STRING,
+                shadow: "currentCharIndex_nitrobolt",
+              },
+              LINE: {
+                type: Scratch.ArgumentType.STRING,
+                shadow: "currentLineIndex_nitrobolt",
+              },
+            },
+          },
+          {
+            opcode: "currentLineIndex",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("line #"),
+            canDragDuplicate: true,
+            hideFromPalette: true,
+          },
+          {
+            opcode: "currentLineIndex_nitrobolt",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("line #"),
+            duplicateOnDrag: true,
+            hideFromPalette: true,
+          },
+          "---",
+          {
+            opcode: "repeatForEachWord",
+            blockType: Scratch.BlockType.LOOP,
+            text: Scratch.translate(
+              "repeat for each word in text [WORD] [CHAR]"
+            ),
+            branchCount: 1,
+            hideFromPalette: nitroBolt,
+            arguments: {
+              WORD: {
+                type: Scratch.ArgumentType.STRING,
+                fillIn: "currentWordIndex",
+              },
+              CHAR: {
+                type: Scratch.ArgumentType.STRING,
+                fillIn: "currentCharIndex",
+              },
+            },
+          },
+          {
+            opcode: "repeatForEachWord_nitrobolt",
+            blockType: Scratch.BlockType.LOOP,
+            text: Scratch.translate(
+              "repeat for each word in text [WORD] [CHAR]"
+            ),
+            branchCount: 1,
+            hideFromPalette: !nitroBolt,
+            arguments: {
+              WORD: {
+                type: Scratch.ArgumentType.STRING,
+                shadow: "currentWordIndex_nitrobolt",
+              },
+              CHAR: {
+                type: Scratch.ArgumentType.STRING,
+                shadow: "currentCharIndex_nitrobolt",
+              },
+            },
+          },
+          {
+            opcode: "currentWordIndex",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("word #"),
+            canDragDuplicate: true,
+            hideFromPalette: true,
+          },
+          {
+            opcode: "currentWordIndex_nitrobolt",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("word #"),
+            duplicateOnDrag: true,
+            hideFromPalette: true,
+          },
+          {
+            opcode: "currentWordValue",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("current word"),
+            canDragDuplicate: true,
+            hideFromPalette: true,
+          },
+          {
+            opcode: "currentWordValue_nitrobolt",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("current word"),
+            duplicateOnDrag: true,
+            hideFromPalette: true,
+          },
+          {
+            blockType: Scratch.BlockType.LABEL,
+            text: Scratch.translate("Character Transforms"),
+          },
+          {
+            opcode: "setResetCharTransformsOnText",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "reset character transforms on show/type text [ENABLED]"
+            ),
+            arguments: {
+              ENABLED: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ONOFF",
+                defaultValue: "on",
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "setCharPos",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set character [INDEX] position to x: [X] y: [Y]"
+            ),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              X: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+              Y: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+            },
+          },
+          {
+            opcode: "changeCharPos",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "change character [INDEX] position by x: [X] y: [Y]"
+            ),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              X: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+              Y: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+            },
+          },
+          {
+            opcode: "setCharAxisPos",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set character [INDEX] [AXIS] to [VALUE]"),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              AXIS: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "AXIS",
+                defaultValue: "x",
+              },
+              VALUE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "setCharRotation",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set character [INDEX] rotation to [DEG] degrees"
+            ),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              DEG: {
+                type: Scratch.ArgumentType.ANGLE,
+                defaultValue: 0,
+              },
+            },
+          },
+          {
+            opcode: "changeCharRotation",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "change character [INDEX] rotation by [DEG] degrees"
+            ),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              DEG: {
+                type: Scratch.ArgumentType.ANGLE,
+                defaultValue: 0,
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "setCharScale",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set character [INDEX] scale to [PCT] %"),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              PCT: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 100,
+              },
+            },
+          },
+          {
+            opcode: "setCharacterDimensions",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set character [INDEX] dimension offsets x [X] y [Y]"
+            ),
+            arguments: {
+              INDEX: { type: Scratch.ArgumentType.NUMBER, defaultValue: 1 },
+              X: { type: Scratch.ArgumentType.NUMBER, defaultValue: 0 },
+              Y: { type: Scratch.ArgumentType.NUMBER, defaultValue: 0 },
+            },
+          },
+          {
+            opcode: "changeCharacterDimensions",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "change character [INDEX] dimension offsets by x [X] y [Y]"
+            ),
+            arguments: {
+              INDEX: { type: Scratch.ArgumentType.NUMBER, defaultValue: 1 },
+              X: { type: Scratch.ArgumentType.NUMBER, defaultValue: 0 },
+              Y: { type: Scratch.ArgumentType.NUMBER, defaultValue: 0 },
+            },
+          },
+          {
+            opcode: "setCharOpacity",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set character [INDEX] opacity to [PCT] %"),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              PCT: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 100,
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "setCharColor",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set character [INDEX] color to [COLOR]"),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              COLOR: {
+                type: Scratch.ArgumentType.COLOR,
+              },
+            },
+          },
+          {
+            opcode: "clearCharColor",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("clear character [INDEX] color override"),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+            },
+          },
+          {
+            opcode: "setCharEffect",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set character [INDEX] [EFFECT] effect to [VALUE]"
+            ),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              EFFECT: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "EFFECT",
+                defaultValue: "whirl",
+              },
+              VALUE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 50,
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "animateChar",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "animate character [INDEX] [PROPERTY] to [VALUE] over [SECS] secs easing [EASING] [DIRECTION]"
+            ),
+            hideFromPalette: true,
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              PROPERTY: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ANIMATE_PROPERTY",
+                defaultValue: "y",
+              },
+              VALUE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+              SECS: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              EASING: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "EASING",
+                defaultValue: "linear",
+              },
+              DIRECTION: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "EASING_DIRECTION",
+                defaultValue: "out",
+              },
+            },
+          },
+          {
+            opcode: "animateCharNew",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "animate character [INDEX] [PROPERTY] to [VALUE] over [SECS] secs easing [EASING] [DIRECTION] and [WAIT]"
+            ),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              PROPERTY: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ANIMATE_PROPERTY",
+                defaultValue: "y",
+              },
+              VALUE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+              SECS: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              EASING: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "EASING",
+                defaultValue: "linear",
+              },
+              DIRECTION: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "EASING_DIRECTION",
+                defaultValue: "out",
+              },
+              WAIT: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "WAIT_MODE",
+                defaultValue: "don't wait",
+              },
+            },
+          },
+          {
+            opcode: "stopCharAnimations",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("stop animations for character [INDEX]"),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+            },
+          },
+          {
+            opcode: "onCharAnimationFinished",
+            blockType: Scratch.BlockType.EVENT,
+            isEdgeActivated: false,
+            shouldRestartExistingThreads: false,
+            text: Scratch.translate("when a character animation finishes"),
+          },
+          "---",
+          {
+            opcode: "resetCharTransform",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("reset character [INDEX] transform"),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+            },
+          },
+          {
+            opcode: "resetAllCharTransforms",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("reset all character transforms"),
+          },
+          {
+            blockType: Scratch.BlockType.LABEL,
+            text: Scratch.translate("Character Style"),
+          },
+          {
+            opcode: "getCharacterStyle",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("style of character [INDEX] as JSON"),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+            },
+          },
+          {
+            opcode: "setCharacterStyle",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set style of character [INDEX] to JSON [STYLE]"
+            ),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              STYLE: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue:
+                  '{"color":"#9966ff","bold":false,"italic":false,"underline":false,"strike":false,"size":32,"font":"Handwriting","tags":[]}',
+              },
+            },
+          },
+          {
+            opcode: "resetCharacterStyle",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("reset style of character [INDEX]"),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+            },
+          },
+          {
+            blockType: Scratch.BlockType.LABEL,
+            text: Scratch.translate("Character Mask"),
+          },
+          {
+            opcode: "setCharacterMaskTiling",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("set sprite mask tiling to [TILING]"),
+            arguments: {
+              TILING: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "MASK_TILING",
+                defaultValue: maskTilingDefault,
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "setCharacterMask",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set character [START] to [END] mask to costume [COSTUME]"
+            ),
+            arguments: {
+              START: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              END: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              COSTUME: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "MASK_COSTUME",
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "setCharacterMaskCoverage",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set character [START] to [END] mask coverage to [COVERAGE] %"
+            ),
+            arguments: {
+              START: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              END: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              COVERAGE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 100,
+              },
+            },
+          },
+          {
+            opcode: "setCharacterMaskDirection",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set character [START] to [END] mask direction to [DIRECTION]"
+            ),
+            arguments: {
+              START: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              END: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              DIRECTION: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "WIPE_DIRECTION",
+              },
+            },
+          },
+          {
+            opcode: "setCharacterMaskSeamless",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set character [START] to [END] mask seamless [SEAMLESS]"
+            ),
+            arguments: {
+              START: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              END: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              SEAMLESS: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ONOFF",
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "setCharacterMaskOpacity",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set character [START] to [END] mask opacity to [OPACITY] %"
+            ),
+            arguments: {
+              START: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              END: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              OPACITY: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 100,
+              },
+            },
+          },
+          {
+            opcode: "setCharacterMaskBlur",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set character [START] to [END] mask blur to [BLUR]"
+            ),
+            arguments: {
+              START: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              END: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              BLUR: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 2,
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "setCharacterMaskPosition",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set character [START] to [END] mask position to x [X] y [Y]"
+            ),
+            arguments: {
+              START: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              END: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              X: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+              Y: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+            },
+          },
+          {
+            opcode: "changeCharacterMaskPosition",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "change character [START] to [END] mask position by x [X] y [Y]"
+            ),
+            arguments: {
+              START: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              END: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              X: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+              Y: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+            },
+          },
+          {
+            opcode: "setCharacterMaskZoom",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set character [START] to [END] mask zoom to [ZOOM] %"
+            ),
+            arguments: {
+              START: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              END: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              ZOOM: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 100,
+              },
+            },
+          },
+          {
+            opcode: "setCharacterMaskRotation",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "set character [START] to [END] mask rotation to [ROTATION]"
+            ),
+            arguments: {
+              START: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              END: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              ROTATION: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "clearCharacterMask",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("clear character [START] to [END] mask"),
+            arguments: {
+              START: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              END: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+            },
+          },
+          {
+            opcode: "clearAllCharacterMasks",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("clear all character masks"),
+          },
+          {
+            opcode: "characterHasMask",
+            blockType: Scratch.BlockType.BOOLEAN,
+            text: Scratch.translate("character [INDEX] has a mask?"),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+            },
+          },
+          {
+            blockType: Scratch.BlockType.LABEL,
+            text: Scratch.translate("Performance"),
+          },
+          {
+            opcode: "setPerformanceEnabled",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("performance report [ENABLED]"),
+            arguments: {
+              ENABLED: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ONOFF",
+                defaultValue: "off",
+              },
+            },
+          },
+          {
+            opcode: "resetPerformance",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("reset performance stats"),
+          },
+          {
+            opcode: "getPerformanceReport",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("performance report"),
+          },
+          {
+            opcode: "setGlyphWorkerEnabledBlock",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("glyph worker [ENABLED]"),
+            arguments: {
+              ENABLED: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ONOFF",
+                defaultValue: "on",
+              },
+            },
+          },
+          {
+            opcode: "getGlyphWorkerStatusBlock",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("glyph worker status"),
+          },
+          {
+            blockType: Scratch.BlockType.LABEL,
+            text: Scratch.translate("Text Info"),
+          },
+          {
+            opcode: "getCharX",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("x position of character [INDEX]"),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+            },
+          },
+          {
+            opcode: "getCharY",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("y position of character [INDEX]"),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+            },
+          },
+          {
+            opcode: "getCharAt",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("character [INDEX] of the text"),
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+            },
+          },
+          {
+            opcode: "getCharDimension",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("character [INDEX] [DIMENSION]"),
+            disableMonitor: true,
+            arguments: {
+              INDEX: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+              DIMENSION: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "DIMENSION",
+                defaultValue: "width",
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "getCharCount",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("number of characters"),
+          },
+          {
+            opcode: "getPlainText",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("displayed text (no markup)"),
+          },
+          {
+            opcode: "getFinalText",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("total final text (no markup)"),
+          },
+          {
+            opcode: "getTotalText",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("total text (including markup)"),
+          },
+          {
+            opcode: "getExactTextWidth",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("text width"),
+            disableMonitor: true,
+          },
+          {
+            opcode: "getExactTextHeight",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("text height"),
+            disableMonitor: true,
+          },
+          {
+            blockType: Scratch.BlockType.LABEL,
+            text: Scratch.translate("Markup Helpers"),
+          },
+          {
+            opcode: "minLineFontSizeMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("minimum line font size [SIZE]"),
+            arguments: {
+              SIZE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 48,
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "fontMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("font [TEXT] as [FONT]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "different",
+              },
+              FONT: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "FONT",
+                defaultValue: handwritingId,
+              },
+            },
+          },
+          {
+            opcode: "sizeMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("size [TEXT] as [SIZE]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "BIG",
+              },
+              SIZE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 48,
+              },
+            },
+          },
+          {
+            opcode: "styleMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("style [TEXT] as [STYLE]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "important",
+              },
+              STYLE: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "STYLE",
+                defaultValue: "bold",
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "colorMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("color [TEXT] as [COLOR]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "rainbow",
+              },
+              COLOR: {
+                type: Scratch.ArgumentType.COLOR,
+              },
+            },
+          },
+          {
+            opcode: "gradientMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate(
+              "gradient [TEXT] with colors [COLORS] as [TYPE] at angle [ANGLE]"
+            ),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "sunset",
+              },
+              COLORS: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "#ff7e5f,#feb47b",
+              },
+              TYPE: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "GRADIENT_TYPE",
+                defaultValue: gradientTypeLinear,
+              },
+              ANGLE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "shadowMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate(
+              "shadow [TEXT] with color [COLOR] opacity [OPACITY] % blur [BLUR] offset x [OFFSET_X] y [OFFSET_Y]"
+            ),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "dramatic",
+              },
+              COLOR: {
+                type: Scratch.ArgumentType.COLOR,
+              },
+              OPACITY: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 50,
+              },
+              BLUR: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 8,
+              },
+              OFFSET_X: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+              OFFSET_Y: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+            },
+          },
+          {
+            opcode: "borderMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate(
+              "border [TEXT] with color [COLOR] opacity [OPACITY] % size [SIZE]"
+            ),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "outlined",
+              },
+              COLOR: {
+                type: Scratch.ArgumentType.COLOR,
+              },
+              OPACITY: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 100,
+              },
+              SIZE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 2,
+              },
+            },
+          },
+          {
+            opcode: "blurMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("blur [TEXT] by [INTENSITY] %"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "hazy",
+              },
+              INTENSITY: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 50,
+              },
+            },
+          },
+          {
+            opcode: "effectMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("apply [EFFECT] effect [VALUE] to [TEXT]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "twisted",
+              },
+              EFFECT: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "EFFECT",
+                defaultValue: "whirl",
+              },
+              VALUE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 50,
+              },
+            },
+          },
+          {
+            opcode: "layerMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("layer [TEXT] on layer [LAYER]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "on top",
+              },
+              LAYER: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "arrangeMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("arrange [TEXT] using shape code [CODE]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "ARRANGE",
+              },
+              CODE: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue:
+                  "100*cos(i*2*pi/max(n,1))|100*sin(i*2*pi/max(n,1))",
+              },
+            },
+          },
+          {
+            opcode: "arrangementCodePreset",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("shape code preset [SHAPE] size [SIZE]"),
+            arguments: {
+              SHAPE: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "ARRANGEMENT_SHAPE",
+                defaultValue: "circle",
+              },
+              SIZE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 100,
+              },
+            },
+          },
+          {
+            opcode: "dimensionsMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate(
+              "dimensions of [TEXT] offset by x [X] and y [Y]"
+            ),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "stretched text",
+              },
+              X: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+              Y: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+            },
+          },
+          {
+            opcode: "perspectiveMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate(
+              "perspective [TEXT] to x [X] y [Y] rotation [ROTATION] scale [SCALE] %"
+            ),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "PERSPECTIVE",
+              },
+              X: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+              Y: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+              ROTATION: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0,
+              },
+              SCALE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 45,
+              },
+            },
+          },
+          "---",
+          {
+            opcode: "tagMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("tag [TEXT] as [TAG]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "wobble",
+              },
+              TAG: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "shake",
+              },
+            },
+          },
+          {
+            opcode: "tagDataMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("tag [TEXT] as [TAG] with data [DATA]"),
+            arguments: {
+              TEXT: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "wobble",
+              },
+              TAG: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "shake",
+              },
+              DATA: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "hello",
+              },
+            },
+          },
+          {
+            opcode: "waitMarkup",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("wait [SECONDS] seconds"),
+            arguments: {
+              SECONDS: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 0.5,
+              },
+            },
+          },
+        ],
+        menus: {
+          ONOFF: {
+            items: ["on", "off"],
+          },
+          TEXT_RESOLUTION: {
+            items: renderResolutionModes,
+          },
+          SPRITE_TEXT_RESOLUTION: {
+            items: ["global", ...renderResolutionModes],
+          },
+          TEXT_RESOLUTION_TARGET: {
+            items: "getTextResolutionTargetMenuItems",
+          },
+          EMOJI_MODE: {
+            items: ["colored", "native"],
+          },
+          ALIGN: {
+            items: ["left", "center", "right", "justify"],
+          },
+          STYLE: {
+            items: ["bold", "italic", "underline", "strikethrough"],
+          },
+          GRADIENT_TYPE: {
+            items: [gradientTypeLinear, gradientTypeRadial, gradientTypeConic],
+          },
+          ARRANGEMENT_SHAPE: {
+            items: ["circle", "square", "line", "wave", "spiral"],
+          },
+          TYPING_GROUP: {
+            items: ["default", "symbols", "punctuation", "numbers"],
+          },
+          FONT: {
+            items: "getFontMenuItems",
+            isTypeable: true,
+            acceptText: true,
+          },
+          ICON_SIZE: {
+            items: ["default"],
+            isTypeable: true,
+            acceptText: true,
+          },
+          SPRITE: {
+            items: "getSpriteMenuItems",
+          },
+          MASK_COSTUME: {
+            items: "getMaskCostumeMenuItems",
+          },
+          IMAGE_COSTUME: {
+            items: "getImageCostumeMenuItems",
+          },
+          WIPE_DIRECTION: {
+            items: [
+              wipeDirectionBottomUp,
+              wipeDirectionLeftRight,
+              wipeDirectionUpDown,
+              wipeDirectionRightLeft,
+            ],
+          },
+          MASK_TILING: {
+            items: maskTilingNames,
+          },
+          AXIS: {
+            items: ["x", "y"],
+          },
+          ANIMATE_PROPERTY: {
+            items: ["x", "y", "rotation", "opacity", "scale"],
+          },
+          EASING: {
+            items: [
+              "linear",
+              "sine",
+              "quad",
+              "cubic",
+              "quart",
+              "quint",
+              "expo",
+              "circ",
+              "back",
+              "elastic",
+              "bounce",
+            ],
+          },
+          EASING_DIRECTION: {
+            items: ["in", "out", "in out"],
+          },
+          WAIT_MODE: {
+            items: ["wait", "don't wait"],
+          },
+          DIMENSION: {
+            items: ["width", "height"],
+          },
+          EFFECT: {
+            items: effectNames,
+          },
+        },
+      };
+    }
+
+    setPerformanceEnabled(args, util) {
+      this.setPerfEnabled(args.ENABLED === "on");
+    }
+
+    resetPerformance(args, util) {
+      this.resetPerf();
+    }
+
+    getPerformanceReport(args, util) {
+      return JSON.stringify(this.getPerfReport());
+    }
+
+    setGlyphWorkerEnabledBlock(args, util) {
+      this.setGlyphWorkerEnabled(args.ENABLED === "on");
+    }
+
+    getGlyphWorkerStatusBlock(args, util) {
+      return JSON.stringify(this.getGlyphWorkerStatus());
+    }
+
+    setText(args, util) {
+      const state = getState(util.target);
+      const frame = util.stackFrame;
+
+      if (frame.irisStages === undefined) {
+        const text = decodeInlineEscapes(args.TEXT);
+        state.totalRawText = text;
+        state.finalText = stripMarkup(text);
+        state.visible = true;
+        if (state.resetCharTransformsOnText)
+          resetCharacterTransformsState(state);
+        clearTypingBox(state);
+        frame.irisStages = splitWaitStages(text);
+        frame.irisStageIndex = 0;
+        frame.irisToken = ++state.revealToken;
+        frame.irisWaitUntil = null;
+      }
+
+      if (state.revealToken !== frame.irisToken) return;
+
+      if (frame.irisWaitUntil !== null) {
+        if (Date.now() < frame.irisWaitUntil) {
+          util.yieldTick();
+          return;
+        }
+        frame.irisWaitUntil = null;
+      }
+
+      const stage = frame.irisStages[frame.irisStageIndex];
+      if (state.rawText !== stage.text) {
+        state.rawText = stage.text;
+        state.paintDirty = true;
+      }
+      if (state.paintDirty || !state.hasPaintedOnce) {
+        scheduleTextRender(util.target);
+      }
+
+      frame.irisStageIndex++;
+      if (frame.irisStageIndex >= frame.irisStages.length) return;
+
+      frame.irisWaitUntil = Date.now() + stage.waitAfter * 1000;
+      util.yieldTick();
+    }
+
+    _appendText(args, util, appendLine) {
+      const state = getState(util.target);
+      const frame = util.stackFrame;
+
+      if (frame.irisStages === undefined) {
+        const text = decodeInlineEscapes(args.TEXT);
+        const existingText = state.visible ? state.rawText : "";
+        const linePrefix = appendLine && existingText ? "\n" : "";
+        const prefix = existingText + linePrefix;
+        if (state.resetCharTransformsOnText)
+          resetCharacterTransformsState(state);
         state.revealToken++;
+        state.typingControl = null;
         state.isTyping = false;
         clearTypingBox(state);
+        state.totalRawText = prefix + text;
+        state.finalText = stripMarkup(state.totalRawText);
+        state.visible = true;
+        frame.irisStages = splitWaitStages(text);
+        frame.irisStageIndex = 0;
+        frame.irisToken = state.revealToken;
+        frame.irisWaitUntil = null;
+        frame.irisExistingText = prefix;
+      }
+
+      if (state.revealToken !== frame.irisToken) return;
+
+      if (frame.irisWaitUntil !== null) {
+        if (Date.now() < frame.irisWaitUntil) {
+          util.yieldTick();
+          return;
+        }
+        frame.irisWaitUntil = null;
+      }
+
+      const stage = frame.irisStages[frame.irisStageIndex];
+      const rawText = frame.irisExistingText + stage.text;
+      if (state.rawText !== rawText) {
+        state.rawText = rawText;
         state.paintDirty = true;
         state.paintFingerprint = null;
-        state.charMasks = {};
+      }
+      if (state.paintDirty || !state.hasPaintedOnce) {
+        scheduleTextRender(util.target);
+      }
+
+      frame.irisStageIndex++;
+      if (frame.irisStageIndex >= frame.irisStages.length) return;
+
+      frame.irisWaitUntil = Date.now() + stage.waitAfter * 1000;
+      util.yieldTick();
+    }
+
+    addLine(args, util) {
+      this._appendText(args, util, true);
+    }
+
+    appendText(args, util) {
+      this._appendText(args, util, false);
+    }
+
+    _typeText(args, util, appendLine, appendExisting) {
+      const state = getState(util.target);
+      const frame = util.stackFrame;
+
+      if (frame.irisTypingSteps === undefined) {
+        const text = decodeInlineEscapes(args.TEXT);
+        const existingText =
+          appendExisting && state.visible ? state.rawText : "";
+        const linePrefix = appendLine && existingText ? "\n" : "";
+        state.rawText = existingText + linePrefix;
+        const fullRawText = state.rawText + text;
+        state.typingFullRaw = appendExisting ? null : fullRawText;
+        state.totalRawText = fullRawText;
+        state.finalText = stripMarkup(fullRawText);
+        state.visible = true;
+        if (state.resetCharTransformsOnText)
+          resetCharacterTransformsState(state);
+        state.revealToken++;
+        state.typingControl = null;
+        if (appendExisting) clearTypingBox(state);
+        else state.typingBoxKey = null;
+        frame.irisTypingSteps = splitTypingSteps(text);
+        frame.irisTypingStepIndex = 0;
+        frame.irisTypingCharIndex = stripMarkup(
+          existingText + linePrefix
+        ).length;
+        frame.irisTypedText = state.rawText;
+        frame.irisTypingToken = state.revealToken;
+        frame.irisTypingWaitUntil = null;
+        state.isTyping = true;
+      }
+
+      if (state.revealToken !== frame.irisTypingToken) return;
+
+      if (state.typingControl === "stop") {
+        state.typingControl = null;
+        state.totalRawText = state.rawText;
+        state.finalText = stripMarkup(state.rawText);
+        clearTypingBox(state);
+        schedulePaint(util.target, state);
+        state.isTyping = false;
+        return;
+      }
+
+      if (state.typingControl === "skip") {
+        while (frame.irisTypingStepIndex < frame.irisTypingSteps.length) {
+          frame.irisTypedText +=
+            frame.irisTypingSteps[frame.irisTypingStepIndex++].content;
+        }
+        state.rawText = frame.irisTypedText;
+        state.typingControl = null;
+        clearTypingBox(state);
+        schedulePaint(util.target, state);
+        state.isTyping = false;
+        startTypingFinishedHat(util.target);
+        return;
+      }
+
+      if (frame.irisTypingWaitUntil !== null) {
+        if (Date.now() < frame.irisTypingWaitUntil) {
+          util.yieldTick();
+          return;
+        }
+        frame.irisTypingWaitUntil = null;
+      }
+
+      while (frame.irisTypingStepIndex < frame.irisTypingSteps.length) {
+        const step = frame.irisTypingSteps[frame.irisTypingStepIndex++];
+        if (step.wait !== undefined) {
+          if (step.wait > 0) {
+            frame.irisTypingWaitUntil = Date.now() + step.wait * 1000;
+            util.yieldTick();
+            return;
+          }
+          continue;
+        }
+        frame.irisTypedText += step.content;
+        if (step.image) {
+          state.rawText = frame.irisTypedText;
+          schedulePaint(util.target, state);
+          frame.irisTypingCharIndex++;
+          continue;
+        }
+        if (step.char === null) continue;
+
+        state.rawText = frame.irisTypedText;
+        schedulePaint(util.target, state);
+        startTypingCharacterHat(
+          util.target,
+          step.char,
+          frame.irisTypingCharIndex++
+        );
+
+        const delay = Math.max(
+          0,
+          Scratch.Cast.toNumber(typingDelayForCharacter(state, step.char))
+        );
+        if (delay > 0) {
+          frame.irisTypingWaitUntil = Date.now() + delay * 1000;
+          util.yieldTick();
+          return;
+        }
+      }
+
+      state.rawText = frame.irisTypedText;
+      clearTypingBox(state);
+      schedulePaint(util.target, state);
+      state.isTyping = false;
+      startTypingFinishedHat(util.target);
+    }
+
+    typeText(args, util) {
+      this._typeText(args, util, false, false);
+    }
+
+    typeNewLine(args, util) {
+      this._typeText(args, util, true, true);
+    }
+
+    typeAppendText(args, util) {
+      this._typeText(args, util, false, true);
+    }
+
+    skipTyping(args, util) {
+      getState(util.target).typingControl = "skip";
+    }
+
+    stopTyping(args, util) {
+      getState(util.target).typingControl = "stop";
+    }
+
+    isTyping(args, util) {
+      return !!getState(util.target).isTyping;
+    }
+
+    clearText(args, util) {
+      clearTarget(util.target);
+    }
+
+    renderNow(args, util) {
+      const state = getState(util.target);
+      if (!state.visible) return;
+      if (!state.paintDirty && !pendingRenderTargets.has(util.target)) return;
+      return flushRenderIfDirty(util.target);
+    }
+
+    setBaseColor(args, util) {
+      const state = getState(util.target);
+      const color = Scratch.Cast.toString(args.COLOR);
+      if (state.baseStyle.color === color) return;
+      state.baseStyle.color = color;
+      schedulePaint(util.target, state);
+    }
+
+    setBaseSize(args, util) {
+      const state = getState(util.target);
+      const size = Math.max(1, Scratch.Cast.toNumber(args.SIZE));
+      if (state.baseStyle.size === size) return;
+      state.baseStyle.size = size;
+      schedulePaint(util.target, state);
+    }
+
+    setFont(args, util) {
+      const state = getState(util.target);
+      const requested = Scratch.Cast.toString(args.FONT);
+      const font =
+        requested === randomId
+          ? randomFontOtherThan(state.baseStyle.font)
+          : requested;
+      if (state.baseStyle.font === font) return;
+      state.baseStyle.font = font;
+      schedulePaint(util.target, state);
+    }
+
+    getFontMenuItems() {
+      return buildFontMenuItems();
+    }
+
+    getSpriteMenuItems() {
+      const items = [
+        {
+          text: "myself",
+          value: "_myself_",
+        },
+      ];
+      const names = new Set();
+      for (const target of runtime.targets) {
+        if (target.isStage || target.isOriginal === false) continue;
+        const name = target.getName();
+        if (!names.has(name)) {
+          names.add(name);
+          items.push({
+            text: name,
+            value: name,
+          });
+        }
+      }
+      return items;
+    }
+
+    getTextResolutionTargetMenuItems() {
+      return [
+        { text: "global", value: "_global_" },
+        ...this.getSpriteMenuItems(),
+      ];
+    }
+
+    getTextResolution(args, util) {
+      const targetName = Scratch.Cast.toString(args.TARGET);
+      if (targetName === "_global_") return globalTextResolution;
+      const target = resolveSpriteTarget(targetName, util);
+      if (!target) return "";
+      const state = getState(target);
+      return state.renderResolution === "global"
+        ? globalTextResolution
+        : state.renderResolution;
+    }
+
+    getTextImageURI(args, util) {
+      const sprite = Scratch.Cast.toString(args.SPRITE);
+      const target = resolveSpriteTarget(sprite, util);
+      if (!target) return "";
+      const state = target.getCustomState(stateKey);
+      if (!state || !state.visible) return "";
+      if (state.paintDirty || pendingRenderTargets.has(target)) {
+        return whenTextPainted(target, state).then(() =>
+          textImageDataURI(state)
+        );
+      }
+      return textImageDataURI(state);
+    }
+
+    getMaskCostumeMenuItems() {
+      const items = [];
+      const seen = new Set();
+      for (const target of runtime.targets) {
+        if (target.isOriginal === false) continue;
+        const targetName = target.isStage ? "Stage" : target.getName();
+        const names = target.getCostumes().map((costume) => costume.name);
+        for (const costumeName of names) {
+          const value = targetName + ": " + costumeName;
+          if (seen.has(value)) continue;
+          seen.add(value);
+          items.push({
+            text: value,
+            value,
+          });
+        }
+      }
+      if (!items.length) {
+        items.push({
+          text: "(no costumes found)",
+          value: "",
+        });
+      }
+      return items;
+    }
+
+    getImageCostumeMenuItems() {
+      return this.getMaskCostumeMenuItems().map((item) => {
+        if (!item.value) return item;
+        const separator = item.value.indexOf(": ");
+        return {
+          text: item.value,
+          value:
+            item.value.slice(0, separator) +
+            ":" +
+            item.value.slice(separator + 2),
+        };
+      });
+    }
+
+    setImageEntry(args) {
+      const name = Scratch.Cast.toString(args.NAME).trim();
+      const reference = Scratch.Cast.toString(args.COSTUME).trim();
+      const parts = imageReferenceParts(reference);
+      if (
+        !name ||
+        /[{}]/.test(name) ||
+        !parts ||
+        !findCostumeByRef(parts.targetName, parts.costumeName)
+      )
+        return;
+      if (
+        !Object.prototype.hasOwnProperty.call(globalImageDictionary, name) &&
+        Object.keys(globalImageDictionary).length >= 6400
+      )
+        return;
+      const canonicalReference = parts.targetName + ":" + parts.costumeName;
+      globalImageDictionary[name] = canonicalReference;
+      const image = requestImageCharacter(canonicalReference);
+      if (!image.canvas) return;
+      for (const target of runtime.targets || []) {
+        const state = target.getCustomState(stateKey);
+        if (state && state.visible) {
+          state.shapeKey = null;
+          state.layout = null;
+          schedulePaint(target, state);
+        }
+      }
+    }
+
+    removeImageEntry(args) {
+      const name = Scratch.Cast.toString(args.NAME).trim();
+      if (!Object.prototype.hasOwnProperty.call(globalImageDictionary, name))
+        return;
+      delete globalImageDictionary[name];
+      globalImageSizes.delete(name);
+      imageCharacterTokens.clear();
+      for (const target of runtime.targets || []) {
+        const state = target.getCustomState(stateKey);
+        if (state && state.visible) {
+          state.shapeKey = null;
+          state.layout = null;
+          schedulePaint(target, state);
+        }
+      }
+    }
+
+    setImageEntrySize(args) {
+      const name = Scratch.Cast.toString(args.NAME).trim();
+      if (!Object.prototype.hasOwnProperty.call(globalImageDictionary, name))
+        return;
+      const percent = clampImagePercent(Scratch.Cast.toNumber(args.SIZE));
+      if (globalImageSizes.get(name) === percent) return;
+      globalImageSizes.set(name, percent);
+      refreshImageTexts();
+    }
+
+    setDefaultImageSize(args) {
+      const percent = clampImagePercent(Scratch.Cast.toNumber(args.SIZE));
+      if (globalDefaultImageSize === percent) return;
+      globalDefaultImageSize = percent;
+      refreshImageTexts();
+    }
+
+    setImageSmoothing(args) {
+      const smoothing =
+        Scratch.Cast.toString(args.ENABLED).toLowerCase() === "on";
+      if (globalImageSmoothing === smoothing) return;
+      globalImageSmoothing = smoothing;
+      refreshImageCharacterCache();
+    }
+
+    imageMarkup(args) {
+      const name = Scratch.Cast.toString(args.NAME).trim();
+      if (!name || /[{}]/.test(name)) return "";
+      const size = parseImageSizeInput(args.SIZE);
+      return size === null ? `{${name}}` : `{${name}=${size}}`;
+    }
+
+    exportImageDictionary() {
+      return JSON.stringify({
+        version: 1,
+        images: Object.assign({}, globalImageDictionary),
+        sizes: Object.fromEntries(globalImageSizes),
+        defaultSize: globalDefaultImageSize,
+        imageSmoothing: globalImageSmoothing,
+      });
+    }
+
+    applyImageDictionary(args) {
+      let input = args.JSON;
+      if (typeof input === "string") {
+        try {
+          input = JSON.parse(input);
+        } catch (e) {
+          return;
+        }
+      }
+      if (
+        !input ||
+        typeof input !== "object" ||
+        Array.isArray(input) ||
+        !input.images ||
+        typeof input.images !== "object" ||
+        Array.isArray(input.images)
+      )
+        return;
+      globalImageSmoothing =
+        typeof input.imageSmoothing === "boolean" ? input.imageSmoothing : true;
+      const next = {};
+      for (const name of Object.keys(input.images)) {
+        const parts =
+          typeof input.images[name] === "string"
+            ? imageReferenceParts(input.images[name])
+            : null;
+        if (
+          !name ||
+          /[{}]/.test(name) ||
+          !parts ||
+          !findCostumeByRef(parts.targetName, parts.costumeName)
+        )
+          continue;
+        next[name] = parts.targetName + ":" + parts.costumeName;
+        if (Object.keys(next).length >= 6400) break;
+      }
+      globalImageDictionary = next;
+      globalImageSizes.clear();
+      if (
+        input.sizes &&
+        typeof input.sizes === "object" &&
+        !Array.isArray(input.sizes)
+      ) {
+        for (const name of Object.keys(input.sizes)) {
+          if (!Object.prototype.hasOwnProperty.call(next, name)) continue;
+          if (
+            typeof input.sizes[name] === "number" &&
+            !Number.isNaN(input.sizes[name])
+          ) {
+            globalImageSizes.set(name, clampImagePercent(input.sizes[name]));
+          }
+        }
+      }
+      if (
+        typeof input.defaultSize === "number" &&
+        !Number.isNaN(input.defaultSize)
+      ) {
+        globalDefaultImageSize = clampImagePercent(input.defaultSize);
+      }
+      imageCharacterTokens.clear();
+      imageTokenRegistry.clear();
+      imageCharacterCache.clear();
+      for (const target of runtime.targets || []) {
+        const state = target.getCustomState(stateKey);
+        if (state && state.visible) {
+          state.shapeKey = null;
+          state.layout = null;
+          schedulePaint(target, state);
+        }
+      }
+    }
+
+    exportSettings(args, util) {
+      return exportTextSettings(getState(util.target));
+    }
+
+    applyExportSettings(args, util) {
+      let settings = args.SETTINGS;
+      if (typeof settings === "string") {
+        try {
+          settings = JSON.parse(settings);
+        } catch (e) {
+          return;
+        }
+      }
+      if (!settings || typeof settings !== "object" || Array.isArray(settings))
+        return;
+      const sprite = Scratch.Cast.toString(args.SPRITE);
+      const target = resolveSpriteTarget(sprite, util);
+      if (!target || !applyTextSettings(getState(target), settings)) return;
+      schedulePaint(target, getState(target));
+    }
+
+    setAlign(args, util) {
+      const state = getState(util.target);
+      const align = Scratch.Cast.toString(args.ALIGN).toLowerCase();
+      if (
+        align !== "left" &&
+        align !== "center" &&
+        align !== "right" &&
+        align !== "justify"
+      )
+        return;
+      if (state.align === align) return;
+      state.align = align;
+      schedulePaint(util.target, state);
+    }
+
+    setSmoothing(args, util) {
+      const state = getState(util.target);
+      const smoothing =
+        Scratch.Cast.toString(args.ENABLED).toLowerCase() === "on";
+      if (state.smoothing === smoothing) return;
+      state.smoothing = smoothing;
+      schedulePaint(util.target, state);
+    }
+
+    setGlobalTextResolution(args, util) {
+      const resolution = Scratch.Cast.toString(args.RESOLUTION).toLowerCase();
+      if (
+        !renderResolutionModes.includes(resolution) ||
+        globalTextResolution === resolution
+      )
+        return;
+      globalTextResolution = resolution;
+      for (const target of runtime.targets || []) {
+        const state = target.getCustomState(stateKey);
+        if (
+          state &&
+          state.visible &&
+          (!state.renderResolution || state.renderResolution === "global")
+        )
+          schedulePaint(target, state);
+      }
+    }
+
+    setTextResolutionForSprite(args, util) {
+      const sprite = Scratch.Cast.toString(args.SPRITE);
+      const target = resolveSpriteTarget(sprite, util);
+      if (!target) return;
+      const resolution = Scratch.Cast.toString(args.RESOLUTION).toLowerCase();
+      if (!["global", ...renderResolutionModes].includes(resolution)) return;
+      const state = getState(target);
+      if (state.renderResolution === resolution) return;
+      state.renderResolution = resolution;
+      schedulePaint(target, state);
+    }
+
+    setMasksToStageCoordinates(args, util) {
+      const state = getState(util.target);
+      const enabled =
+        Scratch.Cast.toString(args.ENABLED).toLowerCase() === "on";
+      if (state.mapMasksToStageCoordinates === enabled) return;
+      state.mapMasksToStageCoordinates = enabled;
+      schedulePaint(util.target, state);
+    }
+
+    setSmoothingForThisSprite(args, util) {
+      const sprite = Scratch.Cast.toString(args.SPRITE);
+      const target = resolveSpriteTarget(sprite, util);
+      if (!target) return;
+      const state = getState(target);
+      const smoothing =
+        Scratch.Cast.toString(args.ENABLED).toLowerCase() === "on";
+      if (state.smoothing === smoothing) return;
+      state.smoothing = smoothing;
+      schedulePaint(target, state);
+    }
+
+    setOffscreenCulling(args, util) {
+      const state = getState(util.target);
+      const enabled =
+        Scratch.Cast.toString(args.ENABLED).toLowerCase() === "on";
+      if (state.cullOffscreen === enabled) return;
+      state.cullOffscreen = enabled;
+      state.cullRegion = null;
+      if (enabled) ensurePreDrawHook();
+      schedulePaint(util.target, state);
+    }
+
+    setEmojiMode(args, util) {
+      const state = getState(util.target);
+      const mode =
+        Scratch.Cast.toString(args.MODE).toLowerCase() === "native" ? 2 : 1;
+      if (state.emojiMode === mode) return;
+      state.emojiMode = mode;
+      schedulePaint(util.target, state);
+    }
+
+    setGrowDownwardOnly(args, util) {
+      const state = getState(util.target);
+      const growDownwardOnly =
+        Scratch.Cast.toString(args.ENABLED).toLowerCase() === "on";
+      if (state.growDownwardOnly === growDownwardOnly) return;
+      state.growDownwardOnly = growDownwardOnly;
+      schedulePaint(util.target, state);
+    }
+
+    setTypingSpeed(args, util) {
+      const state = getState(util.target);
+      const group = Scratch.Cast.toString(args.GROUP);
+      if (!_hasOwn.call(state.typingSpeeds, group)) return;
+      state.typingSpeeds[group] = Math.max(
+        0,
+        Scratch.Cast.toNumber(args.SECONDS)
+      );
+    }
+
+    setAllTypingSpeeds(args, util) {
+      const state = getState(util.target);
+      const seconds = Math.max(0, Scratch.Cast.toNumber(args.SECONDS));
+      for (const group in state.typingSpeeds) {
+        if (_hasOwn.call(state.typingSpeeds, group)) {
+          state.typingSpeeds[group] = seconds;
+        }
+      }
+    }
+
+    setCustomTypingSpeed(args, util) {
+      const state = getState(util.target);
+      const delay = Math.max(0, Scratch.Cast.toNumber(args.SECONDS));
+      for (const char of splitGraphemes(Scratch.Cast.toString(args.CHARS))) {
+        state.customTypingSpeeds[char] = delay;
+      }
+    }
+
+    setMaxWidth(args, util) {
+      const state = getState(util.target);
+      const width = Scratch.Cast.toNumber(args.WIDTH);
+      if (state.maxWidth === width) return;
+      state.maxWidth = width;
+      schedulePaint(util.target, state);
+    }
+
+    setMaxHeight(args, util) {
+      const state = getState(util.target);
+      const height = Scratch.Cast.toNumber(args.HEIGHT);
+      if (state.maxHeight === height) return;
+      state.maxHeight = height;
+      schedulePaint(util.target, state);
+    }
+
+    setMaxDimensions(args, util) {
+      const state = getState(util.target);
+      const width = Scratch.Cast.toNumber(args.WIDTH);
+      const height = Scratch.Cast.toNumber(args.HEIGHT);
+      if (state.maxWidth === width && state.maxHeight === height) return;
+      state.maxWidth = width;
+      state.maxHeight = height;
+      schedulePaint(util.target, state);
+    }
+
+    clearMaxDimensions(args, util) {
+      const state = getState(util.target);
+      if (state.maxWidth == null && state.maxHeight == null) return;
+      state.maxWidth = null;
+      state.maxHeight = null;
+      schedulePaint(util.target, state);
+    }
+
+    setWordWrap(args, util) {
+      const state = getState(util.target);
+      const enabled =
+        Scratch.Cast.toString(args.ENABLED).toLowerCase() === "on";
+      if (state.wordWrap === enabled) return;
+      state.wordWrap = enabled;
+      state.shapeKey = null;
+      state.layoutKey = null;
+      state.layout = null;
+      schedulePaint(util.target, state);
+    }
+
+    setLetterSpacing(args, util) {
+      const state = getState(util.target);
+      const letterSpacing = Scratch.Cast.toNumber(args.SPACE);
+      if (state.letterSpacing === letterSpacing) return;
+      state.letterSpacing = letterSpacing;
+      schedulePaint(util.target, state);
+    }
+
+    setLineHeight(args, util) {
+      const state = getState(util.target);
+      const lineHeight = Math.max(0, Scratch.Cast.toNumber(args.HEIGHT));
+      if (state.lineSpacing === lineHeight) return;
+      state.lineSpacing = lineHeight;
+      schedulePaint(util.target, state);
+    }
+
+    setLineHeightUsesDefaultSize(args, util) {
+      const state = getState(util.target);
+      const enabled =
+        Scratch.Cast.toString(args.ENABLED).toLowerCase() === "on";
+      if (state.lineHeightUsesDefaultSize === enabled) return;
+      state.lineHeightUsesDefaultSize = enabled;
+      state.shapeKey = null;
+      state.layoutKey = null;
+      state.layout = null;
+      schedulePaint(util.target, state);
+    }
+
+    setListingPadding(args, util) {
+      const state = getState(util.target);
+      const enabled =
+        Scratch.Cast.toString(args.ENABLED).toLowerCase() === "on";
+      if (state.listingPadding === enabled) return;
+      state.listingPadding = enabled;
+      state.shapeKey = null;
+      state.layoutKey = null;
+      state.layout = null;
+      schedulePaint(util.target, state);
+    }
+
+    setTextShadowEnabled(args, util) {
+      const state = getState(util.target);
+      state.textShadow.enabled =
+        Scratch.Cast.toString(args.ENABLED).toLowerCase() === "on";
+      schedulePaint(util.target, state);
+    }
+
+    setTextShadowColor(args, util) {
+      const state = getState(util.target);
+      const color = Scratch.Cast.toString(args.COLOR);
+      if (state.textShadow.color === color) return;
+      state.textShadow.color = color;
+      schedulePaint(util.target, state);
+    }
+
+    setTextShadowOpacity(args, util) {
+      const state = getState(util.target);
+      state.textShadow.opacity = clampPercent(Scratch.Cast.toNumber(args.PCT));
+      schedulePaint(util.target, state);
+    }
+
+    setTextShadowBlur(args, util) {
+      const state = getState(util.target);
+      state.textShadow.blur = Math.max(0, Scratch.Cast.toNumber(args.BLUR));
+      schedulePaint(util.target, state);
+    }
+
+    setTextShadowOffset(args, util) {
+      const state = getState(util.target);
+      state.textShadow.offsetX = Scratch.Cast.toNumber(args.X);
+      state.textShadow.offsetY = Scratch.Cast.toNumber(args.Y);
+      schedulePaint(util.target, state);
+    }
+
+    setTextBackgroundEnabled(args, util) {
+      const state = getState(util.target);
+      state.textBackground.enabled =
+        Scratch.Cast.toString(args.ENABLED).toLowerCase() === "on";
+      schedulePaint(util.target, state);
+    }
+
+    setTextBackgroundColor(args, util) {
+      const state = getState(util.target);
+      const color = Scratch.Cast.toString(args.COLOR);
+      if (state.textBackground.color === color) return;
+      state.textBackground.color = color;
+      schedulePaint(util.target, state);
+    }
+
+    setTextBackgroundOpacity(args, util) {
+      const state = getState(util.target);
+      state.textBackground.opacity = clampPercent(
+        Scratch.Cast.toNumber(args.PCT)
+      );
+      schedulePaint(util.target, state);
+    }
+
+    setTextBackgroundRadius(args, util) {
+      const state = getState(util.target);
+      state.textBackground.radius = Math.max(
+        0,
+        Scratch.Cast.toNumber(args.RADIUS)
+      );
+      schedulePaint(util.target, state);
+    }
+
+    setTextBackgroundPadding(args, util) {
+      const state = getState(util.target);
+      state.textBackground.padding = Math.max(
+        0,
+        Scratch.Cast.toNumber(args.PADDING)
+      );
+      schedulePaint(util.target, state);
+    }
+
+    setTextBorderEnabled(args, util) {
+      const state = getState(util.target);
+      state.textBorder.enabled =
+        Scratch.Cast.toString(args.ENABLED).toLowerCase() === "on";
+      schedulePaint(util.target, state);
+    }
+
+    setTextBorderColor(args, util) {
+      const state = getState(util.target);
+      const color = Scratch.Cast.toString(args.COLOR);
+      if (state.textBorder.color === color) return;
+      state.textBorder.color = color;
+      schedulePaint(util.target, state);
+    }
+
+    setTextBorderOpacity(args, util) {
+      const state = getState(util.target);
+      state.textBorder.opacity = clampPercent(Scratch.Cast.toNumber(args.PCT));
+      schedulePaint(util.target, state);
+    }
+
+    setTextBorderSize(args, util) {
+      const state = getState(util.target);
+      state.textBorder.size = Math.max(0, Scratch.Cast.toNumber(args.SIZE));
+      schedulePaint(util.target, state);
+    }
+
+    setBackgroundBorder(args, util) {
+      const state = getState(util.target);
+      const color = Scratch.Cast.toString(args.COLOR);
+      const size = Math.max(0, Scratch.Cast.toNumber(args.SIZE));
+      state.textBackgroundBorder.color = color;
+      state.textBackgroundBorder.size = size;
+      schedulePaint(util.target, state);
+    }
+
+    setBackgroundBorderColor(args, util) {
+      const state = getState(util.target);
+      state.textBackgroundBorder.color = Scratch.Cast.toString(args.COLOR);
+      schedulePaint(util.target, state);
+    }
+
+    setBackgroundBorderSize(args, util) {
+      const state = getState(util.target);
+      state.textBackgroundBorder.size = Math.max(
+        0,
+        Scratch.Cast.toNumber(args.SIZE)
+      );
+      schedulePaint(util.target, state);
+    }
+
+    setBackgroundBorderRoundness(args, util) {
+      const state = getState(util.target);
+      state.textBackgroundBorder.roundness = clampPercent(
+        Scratch.Cast.toNumber(args.ROUNDNESS)
+      );
+      schedulePaint(util.target, state);
+    }
+
+    repeatForTag(args, util) {
+      const frame = util.stackFrame;
+      const rootFrame = util.thread.stackFrames[0];
+      let loop = frame.irisTagLoop;
+
+      if (!loop) {
+        const tag = Scratch.Cast.toString(args.TAG).toLowerCase();
+        loop = {
+          indices: taggedCharacterIndices(util.target, tag),
+          position: 0,
+        };
+        frame.irisTagLoop = loop;
+        rootFrame.irisTagCharacterNumber = 0;
+      }
+
+      if (loop.position >= loop.indices.length) return;
+      rootFrame.irisTagCharacterNumber = loop.indices[loop.position] + 1;
+      loop.position++;
+      util.startBranch(1, true);
+    }
+
+    repeatForTagData(args, util) {
+      const frame = util.stackFrame;
+      const rootFrame = util.thread.stackFrames[0];
+      let loop = frame.irisTagDataLoop;
+
+      if (!loop) {
+        const tag = Scratch.Cast.toString(args.TAG).toLowerCase();
+        loop = {
+          entries: taggedCharacterEntries(util.target, tag),
+          position: 0,
+        };
+        frame.irisTagDataLoop = loop;
+        rootFrame.irisTagCharacterNumber = 0;
+        rootFrame.irisTagData = "";
+      }
+
+      if (loop.position >= loop.entries.length) return;
+      const entry = loop.entries[loop.position];
+      rootFrame.irisTagCharacterNumber = entry.index + 1;
+      rootFrame.irisTagData = entry.data;
+      loop.position++;
+      util.startBranch(1, true);
+    }
+
+    currentTagData(args, util) {
+      const rootFrame = util.thread && util.thread.stackFrames[0];
+      return rootFrame && rootFrame.irisTagData !== undefined
+        ? rootFrame.irisTagData
+        : "";
+    }
+
+    repeatForEachChar(args, util) {
+      const frame = util.stackFrame;
+      const rootFrame = util.thread.stackFrames[0];
+      let loop = frame.irisEachCharLoop;
+
+      if (!loop) {
+        const state = getState(util.target);
+        loop = {
+          count: stripMarkup(state.rawText).length,
+          position: 0,
+        };
+        frame.irisEachCharLoop = loop;
+        rootFrame.irisTagCharacterNumber = 0;
+      }
+
+      if (loop.position >= loop.count) return;
+      rootFrame.irisTagCharacterNumber = loop.position + 1;
+      loop.position++;
+      util.startBranch(1, true);
+    }
+
+    repeatForCharInLine(args, util) {
+      const frame = util.stackFrame;
+      const rootFrame = util.thread.stackFrames[0];
+      let loop = frame.irisCharInLineLoop;
+
+      if (!loop) {
+        loop = {
+          entries: charLineIndices(util.target),
+          position: 0,
+        };
+        frame.irisCharInLineLoop = loop;
+        rootFrame.irisTagCharacterNumber = 0;
+        rootFrame.irisLineNumber = 0;
+      }
+
+      if (loop.position >= loop.entries.length) return;
+      const entry = loop.entries[loop.position];
+      rootFrame.irisTagCharacterNumber = entry.charIndex + 1;
+      rootFrame.irisLineNumber = entry.line;
+      loop.position++;
+      util.startBranch(1, true);
+    }
+
+    currentLineIndex(args, util) {
+      const rootFrame = util.thread && util.thread.stackFrames[0];
+      return rootFrame && rootFrame.irisLineNumber !== undefined
+        ? rootFrame.irisLineNumber
+        : 0;
+    }
+
+    repeatForEachWord(args, util) {
+      const frame = util.stackFrame;
+      const rootFrame = util.thread.stackFrames[0];
+      let loop = frame.irisEachWordLoop;
+
+      if (!loop) {
+        loop = {
+          words: wordSpans(util.target),
+          position: 0,
+        };
+        frame.irisEachWordLoop = loop;
+        rootFrame.irisWordNumber = 0;
+        rootFrame.irisWordValue = "";
+        rootFrame.irisTagCharacterNumber = 0;
+      }
+
+      if (loop.position >= loop.words.length) return;
+      const word = loop.words[loop.position];
+      rootFrame.irisWordNumber = loop.position + 1;
+      rootFrame.irisWordValue = word.text;
+      rootFrame.irisTagCharacterNumber = word.charIndex;
+      loop.position++;
+      util.startBranch(1, true);
+    }
+
+    currentWordIndex(args, util) {
+      const rootFrame = util.thread && util.thread.stackFrames[0];
+      return rootFrame && rootFrame.irisWordNumber !== undefined
+        ? rootFrame.irisWordNumber
+        : 0;
+    }
+
+    currentWordValue(args, util) {
+      const rootFrame = util.thread && util.thread.stackFrames[0];
+      return rootFrame && rootFrame.irisWordValue !== undefined
+        ? rootFrame.irisWordValue
+        : "";
+    }
+
+    currentCharValue(args, util) {
+      const cur =
+        (util.thread && util.thread._irisChar) || util.target._irisTypingChar;
+      return cur ? cur.char : "";
+    }
+
+    currentCharIndex(args, util) {
+      const rootFrame = util.thread && util.thread.stackFrames[0];
+      if (rootFrame && rootFrame.irisTagCharacterNumber !== undefined) {
+        return rootFrame.irisTagCharacterNumber;
+      }
+      const cur =
+        (util.thread && util.thread._irisChar) || util.target._irisTypingChar;
+      return cur ? cur.index + 1 : 0;
+    }
+
+    repeatForTag_nitrobolt(args, util) {
+      return this.repeatForTag(args, util);
+    }
+
+    repeatForTagData_nitrobolt(args, util) {
+      return this.repeatForTagData(args, util);
+    }
+
+    repeatForEachChar_nitrobolt(args, util) {
+      return this.repeatForEachChar(args, util);
+    }
+
+    repeatForCharInLine_nitrobolt(args, util) {
+      return this.repeatForCharInLine(args, util);
+    }
+
+    repeatForEachWord_nitrobolt(args, util) {
+      return this.repeatForEachWord(args, util);
+    }
+
+    currentCharIndex_nitrobolt(args, util) {
+      return this.currentCharIndex(args, util);
+    }
+
+    currentTagData_nitrobolt(args, util) {
+      return this.currentTagData(args, util);
+    }
+
+    currentLineIndex_nitrobolt(args, util) {
+      return this.currentLineIndex(args, util);
+    }
+
+    currentWordIndex_nitrobolt(args, util) {
+      return this.currentWordIndex(args, util);
+    }
+
+    currentWordValue_nitrobolt(args, util) {
+      return this.currentWordValue(args, util);
+    }
+
+    setResetCharTransformsOnText(args, util) {
+      const state = getState(util.target);
+      state.resetCharTransformsOnText =
+        Scratch.Cast.toString(args.ENABLED).toLowerCase() === "on";
+    }
+
+    setCharPos(args, util) {
+      const state = getState(util.target);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      const x = Scratch.Cast.toNumber(args.X);
+      const y = Scratch.Cast.toNumber(args.Y);
+      const exists = !!state.charOverrides[idx];
+      const o = getCharOverride(state, idx);
+      if (exists && o.x === x && o.y === y) return;
+      o.x = x;
+      o.y = y;
+      state.charTransformsVersion++;
+      schedulePaint(util.target, state);
+    }
+
+    changeCharPos(args, util) {
+      const state = getState(util.target);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      const x = Scratch.Cast.toNumber(args.X);
+      const y = Scratch.Cast.toNumber(args.Y);
+      const exists = !!state.charOverrides[idx];
+      const o = getCharOverride(state, idx);
+      if (exists && x === 0 && y === 0) return;
+      o.x += x;
+      o.y += y;
+      state.charTransformsVersion++;
+      schedulePaint(util.target, state);
+    }
+
+    setCharAxisPos(args, util) {
+      const state = getState(util.target);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      const axis = Scratch.Cast.toString(args.AXIS) === "y" ? "y" : "x";
+      const value = Scratch.Cast.toNumber(args.VALUE);
+      const exists = !!state.charOverrides[idx];
+      const o = getCharOverride(state, idx);
+      if (exists && o[axis] === value) return;
+      o[axis] = value;
+      state.charTransformsVersion++;
+      schedulePaint(util.target, state);
+    }
+
+    setCharRotation(args, util) {
+      const state = getState(util.target);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      const rotation = Scratch.Cast.toNumber(args.DEG);
+      const exists = !!state.charOverrides[idx];
+      const o = getCharOverride(state, idx);
+      if (exists && o.rotation === rotation) return;
+      o.rotation = rotation;
+      state.charTransformsVersion++;
+      schedulePaint(util.target, state);
+    }
+
+    changeCharRotation(args, util) {
+      const state = getState(util.target);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      const rotation = Scratch.Cast.toNumber(args.DEG);
+      const exists = !!state.charOverrides[idx];
+      const o = getCharOverride(state, idx);
+      if (exists && rotation === 0) return;
+      o.rotation += rotation;
+      state.charTransformsVersion++;
+      schedulePaint(util.target, state);
+    }
+
+    setCharOpacity(args, util) {
+      const state = getState(util.target);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      const opacity = clampPercentToUnit(Scratch.Cast.toNumber(args.PCT));
+      const exists = !!state.charOverrides[idx];
+      const o = getCharOverride(state, idx);
+      if (exists && o.opacity === opacity) return;
+      o.opacity = opacity;
+      state.charTransformsVersion++;
+      schedulePaint(util.target, state);
+    }
+
+    setCharColor(args, util) {
+      const state = getState(util.target);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      const color = Scratch.Cast.toString(args.COLOR);
+      const exists = !!state.charOverrides[idx];
+      const o = getCharOverride(state, idx);
+      if (exists && o.color === color) return;
+      o.color = color;
+      state.charTransformsVersion++;
+      schedulePaint(util.target, state);
+    }
+
+    clearCharColor(args, util) {
+      const state = getState(util.target);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      const o = state.charOverrides[idx];
+      if (!o || o.color === null) return;
+      o.color = null;
+      state.charTransformsVersion++;
+      schedulePaint(util.target, state);
+    }
+
+    setCharEffect(args, util) {
+      const state = getState(util.target);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      const name = normalizeEffectName(args.EFFECT);
+      if (!name) return;
+      const amount = Scratch.Cast.toNumber(args.VALUE);
+      if (!Number.isFinite(amount)) return;
+      const effects = state.charEffects || (state.charEffects = {});
+      const current = effects[idx];
+      if (current && _hasOwn.call(current, name) && current[name] === amount)
+        return;
+      const next = Object.assign({}, current);
+      next[name] = amount;
+      effects[idx] = next;
+      state.charTransformsVersion++;
+      schedulePaint(util.target, state);
+    }
+
+    setCharScale(args, util) {
+      const state = getState(util.target);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      const scale = Math.max(0, Scratch.Cast.toNumber(args.PCT)) / 100;
+      const exists = !!state.charOverrides[idx];
+      const o = getCharOverride(state, idx);
+      if (exists && o.scale === scale) return;
+      o.scale = scale;
+      state.charTransformsVersion++;
+      schedulePaint(util.target, state);
+    }
+
+    animateChar(args, util) {
+      const target = util.target;
+      const state = getState(target);
+
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      const property = Scratch.Cast.toString(args.PROPERTY).toLowerCase();
+      const validProps = ["x", "y", "rotation", "opacity", "scale"];
+      if (!validProps.includes(property)) return;
+      let targetValue = Scratch.Cast.toNumber(args.VALUE);
+      if (property === "opacity") targetValue = clampPercentToUnit(targetValue);
+      if (property === "scale") targetValue = Math.max(0, targetValue) / 100;
+      const duration = Math.max(0, Scratch.Cast.toNumber(args.SECS));
+      const easingName = Scratch.Cast.toString(args.EASING).toLowerCase();
+      const easing = Object.prototype.hasOwnProperty.call(
+        EasingMethods,
+        easingName
+      )
+        ? easingName
+        : "linear";
+      const direction = Scratch.Cast.toString(args.DIRECTION).toLowerCase();
+      const o = getCharOverride(state, idx);
+
+      const key = target.id + "\u0001" + idx + "\u0001" + property;
+      if (duration <= 0) {
+        deleteCharAnimation(target.id, key);
+        o[property] = targetValue;
+        state.charTransformsVersion++;
+        schedulePaint(target, state);
+        startCharAnimationFinishedHat(target);
+        return;
+      }
+
+      const token = charAnimTokenSeq++;
+      addCharAnimation(target.id, key, {
+        target,
+        state,
+        index: idx,
+        property,
+        easing,
+        direction,
+        from:
+          o[property] == null
+            ? property === "scale" || property === "opacity"
+              ? 1
+              : 0
+            : o[property],
+        to: targetValue,
+        startTime: nowMs(),
+        duration: duration * 1000,
+        token,
+      });
+      ensureAnimationTicker();
+    }
+
+    animateCharNew(args, util) {
+      const target = util.target;
+      const state = getState(target);
+      const frame = util.stackFrame;
+
+      if (frame.irisAnimKey === undefined) {
+        const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+        const property = Scratch.Cast.toString(args.PROPERTY).toLowerCase();
+        const validProps = ["x", "y", "rotation", "opacity", "scale"];
+        if (!validProps.includes(property)) {
+          frame.irisAnimKey = null;
+          return;
+        }
+        let targetValue = Scratch.Cast.toNumber(args.VALUE);
+        if (property === "opacity")
+          targetValue = clampPercentToUnit(targetValue);
+        if (property === "scale") targetValue = Math.max(0, targetValue) / 100;
+        const duration = Math.max(0, Scratch.Cast.toNumber(args.SECS));
+        const easingName = Scratch.Cast.toString(args.EASING).toLowerCase();
+        const easing = Object.prototype.hasOwnProperty.call(
+          EasingMethods,
+          easingName
+        )
+          ? easingName
+          : "linear";
+        const direction = Scratch.Cast.toString(args.DIRECTION).toLowerCase();
+        const shouldWait =
+          Scratch.Cast.toString(args.WAIT).toLowerCase() !== "don't wait";
+        const o = getCharOverride(state, idx);
+
+        const key = target.id + "\u0001" + idx + "\u0001" + property;
+        if (duration <= 0) {
+          deleteCharAnimation(target.id, key);
+          o[property] = targetValue;
+          state.charTransformsVersion++;
+          schedulePaint(target, state);
+          startCharAnimationFinishedHat(target);
+          frame.irisAnimKey = null;
+          return;
+        }
+
+        const token = charAnimTokenSeq++;
+        addCharAnimation(target.id, key, {
+          target,
+          state,
+          index: idx,
+          property,
+          easing,
+          direction,
+          from:
+            o[property] == null
+              ? property === "scale" || property === "opacity"
+                ? 1
+                : 0
+              : o[property],
+          to: targetValue,
+          startTime: nowMs(),
+          duration: duration * 1000,
+          token,
+        });
+        ensureAnimationTicker();
+
+        if (!shouldWait) {
+          frame.irisAnimKey = null;
+          return;
+        }
+
+        frame.irisAnimKey = key;
+        frame.irisAnimToken = token;
+      }
+
+      if (frame.irisAnimKey === null) return;
+
+      const current = charAnimations.get(frame.irisAnimKey);
+      if (current && current.token === frame.irisAnimToken) {
+        util.yieldTick();
+        return;
+      }
+    }
+
+    stopCharAnimations(args, util) {
+      const target = util.target;
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      clearCharAnimationsForTargetIndex(target.id, idx);
+    }
+
+    resetCharTransform(args, util) {
+      const state = getState(util.target);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      this.stopCharAnimations(args, util);
+      const hasEffects = !!state.charEffects && !!state.charEffects[idx];
+      const styleOverride = state.charStyleOverrides[idx];
+      const hasDimensions =
+        !!styleOverride &&
+        (styleOverride.dimensionOffsetX !== undefined ||
+          styleOverride.dimensionOffsetY !== undefined);
+      if (state.charOverrides[idx] || hasEffects || hasDimensions) {
+        delete state.charOverrides[idx];
+        if (hasEffects) delete state.charEffects[idx];
+        if (hasDimensions) {
+          delete styleOverride.dimensionOffsetX;
+          delete styleOverride.dimensionOffsetY;
+          if (!Object.keys(styleOverride).length)
+            delete state.charStyleOverrides[idx];
+          state.charStyleOverridesVersion++;
+          state.shapeKey = null;
+          state.layout = null;
+          state.paintFingerprint = null;
+        }
+        state.charOverridesVersion++;
+        state.charTransformsVersion++;
+        schedulePaint(util.target, state);
+      }
+    }
+
+    resetAllCharTransforms(args, util) {
+      const state = getState(util.target);
+      const target = util.target;
+      clearCharAnimationsForTarget(target.id);
+      const hasEffects =
+        !!state.charEffects && Object.keys(state.charEffects).length > 0;
+      const hasDimensionOverrides = Object.keys(
+        state.charStyleOverrides || {}
+      ).some((index) => {
+        const override = state.charStyleOverrides[index];
+        return (
+          override &&
+          (override.dimensionOffsetX !== undefined ||
+            override.dimensionOffsetY !== undefined)
+        );
+      });
+      if (
+        Object.keys(state.charOverrides).length ||
+        hasEffects ||
+        hasDimensionOverrides
+      ) {
+        state.charOverrides = {};
+        state.charEffects = {};
+        for (const index in state.charStyleOverrides) {
+          const override = state.charStyleOverrides[index];
+          if (!override) continue;
+          delete override.dimensionOffsetX;
+          delete override.dimensionOffsetY;
+          if (!Object.keys(override).length)
+            delete state.charStyleOverrides[index];
+        }
+        state.charOverridesVersion++;
+        state.charTransformsVersion++;
+        state.charStyleOverridesVersion++;
+        state.shapeKey = null;
+        state.layout = null;
+        state.paintFingerprint = null;
+        schedulePaint(util.target, state);
+      }
+    }
+
+    getCharacterStyle(args, util) {
+      const state = getState(util.target);
+      flushRenderIfDirty(util.target);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      const box = state.charBoxes[idx];
+      return box && box.style ? JSON.stringify(box.style) : "";
+    }
+
+    setCharacterStyle(args, util) {
+      const state = getState(util.target);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      flushRenderIfDirty(util.target);
+      const box = state.charBoxes[idx];
+      if (!box || !box.style) return;
+
+      let input;
+      try {
+        input = JSON.parse(Scratch.Cast.toString(args.STYLE));
+      } catch (e) {
+        return;
+      }
+      const style = characterStyleFromJSON(input, box.style);
+      if (!style) return;
+      state.charStyleOverrides[idx] = style;
+      state.charStyleOverridesVersion++;
+      state.shapeKey = null;
+      state.layout = null;
+      state.paintFingerprint = null;
+      schedulePaint(util.target, state);
+    }
+
+    resetCharacterStyle(args, util) {
+      const state = getState(util.target);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      if (!state.charStyleOverrides[idx]) return;
+      delete state.charStyleOverrides[idx];
+      state.charStyleOverridesVersion++;
+      state.shapeKey = null;
+      state.layout = null;
+      state.paintFingerprint = null;
+      schedulePaint(util.target, state);
+    }
+
+    setCharacterMask(args, util) {
+      const state = getState(util.target);
+      const { start, end } = indexRange(
+        Scratch.Cast.toNumber(args.START),
+        Scratch.Cast.toNumber(args.END)
+      );
+      const ref = Scratch.Cast.toString(args.COSTUME);
+      const sepIndex = ref.indexOf(": ");
+      if (sepIndex === -1) return;
+      const targetName = ref.slice(0, sepIndex);
+      const costumeName = ref.slice(sepIndex + 2);
+      if (!targetName || !costumeName) return;
+
+      getMaskTexture(targetName, costumeName);
+
+      let paintNeeded = false;
+      for (let idx = start; idx <= end; idx++) {
+        const existing = state.charMasks[idx];
+        if (
+          existing &&
+          existing.targetName === targetName &&
+          existing.costumeName === costumeName
+        ) {
+          paintNeeded = true;
+          continue;
+        }
+        setCharMaskForIndex(state, idx, {
+          targetName,
+          costumeName,
+          coverage: existing ? existing.coverage : 100,
+          opacity: existing ? existing.opacity : 100,
+          blur: existing ? existing.blur : 2,
+          x: existing ? existing.x : 0,
+          y: existing ? existing.y : 0,
+          zoom: existing ? existing.zoom : 100,
+          rotation: existing ? existing.rotation : 0,
+          direction: existing ? existing.direction : wipeDirectionBottomUp,
+          seamless: existing ? existing.seamless : true,
+        });
+        paintNeeded = true;
+      }
+      if (paintNeeded) schedulePaint(util.target, state);
+    }
+
+    setCharacterMaskCoverage(args, util) {
+      const state = getState(util.target);
+      const { start, end } = indexRange(
+        Scratch.Cast.toNumber(args.START),
+        Scratch.Cast.toNumber(args.END)
+      );
+      const coverage = Scratch.Cast.toNumber(args.COVERAGE);
+      let changed = false;
+      for (let idx = start; idx <= end; idx++) {
+        const existing = state.charMasks[idx];
+        if (!existing) continue;
+        if (existing.coverage === coverage) continue;
+        existing.coverage = coverage;
+        changed = true;
+      }
+      if (changed) {
+        state.charMasksVersion++;
+        schedulePaint(util.target, state);
+      }
+    }
+
+    setCharacterMaskOpacity(args, util) {
+      const state = getState(util.target);
+      const { start, end } = indexRange(
+        Scratch.Cast.toNumber(args.START),
+        Scratch.Cast.toNumber(args.END)
+      );
+      const opacity = Scratch.Cast.toNumber(args.OPACITY);
+      let changed = false;
+      for (let idx = start; idx <= end; idx++) {
+        const existing = state.charMasks[idx];
+        if (!existing) continue;
+        if (existing.opacity === opacity) continue;
+        existing.opacity = opacity;
+        changed = true;
+      }
+      if (changed) {
+        state.charMasksVersion++;
+        schedulePaint(util.target, state);
+      }
+    }
+
+    setCharacterMaskBlur(args, util) {
+      const state = getState(util.target);
+      const { start, end } = indexRange(
+        Scratch.Cast.toNumber(args.START),
+        Scratch.Cast.toNumber(args.END)
+      );
+      const blur = Scratch.Cast.toNumber(args.BLUR);
+      let changed = false;
+      for (let idx = start; idx <= end; idx++) {
+        const existing = state.charMasks[idx];
+        if (!existing) continue;
+        if (existing.blur === blur) continue;
+        existing.blur = blur;
+        changed = true;
+      }
+      if (changed) {
+        state.charMasksVersion++;
+        schedulePaint(util.target, state);
+      }
+    }
+
+    setCharacterMaskPosition(args, util) {
+      const state = getState(util.target);
+      const { start, end } = indexRange(
+        Scratch.Cast.toNumber(args.START),
+        Scratch.Cast.toNumber(args.END)
+      );
+      const x = Scratch.Cast.toNumber(args.X);
+      const y = Scratch.Cast.toNumber(args.Y);
+      let changed = false;
+      let geometryChanged = false;
+      for (let idx = start; idx <= end; idx++) {
+        const existing = state.charMasks[idx];
+        if (!existing) continue;
+        if (existing.x === x && existing.y === y) continue;
+        geometryChanged = true;
+        existing.x = x;
+        existing.y = y;
+        changed = true;
+      }
+      if (changed) {
+        state.charMasksVersion++;
+        if (geometryChanged) state.charMaskGeometryVersion++;
+        schedulePaint(util.target, state);
+      }
+    }
+
+    changeCharacterMaskPosition(args, util) {
+      const state = getState(util.target);
+      const { start, end } = indexRange(
+        Scratch.Cast.toNumber(args.START),
+        Scratch.Cast.toNumber(args.END)
+      );
+      const dx = Scratch.Cast.toNumber(args.X);
+      const dy = Scratch.Cast.toNumber(args.Y);
+      let changed = false;
+      if (dx !== 0 || dy !== 0) {
+        for (let idx = start; idx <= end; idx++) {
+          const existing = state.charMasks[idx];
+          if (!existing) continue;
+          existing.x = (existing.x || 0) + dx;
+          existing.y = (existing.y || 0) + dy;
+          changed = true;
+        }
+      }
+      if (changed) {
+        state.charMasksVersion++;
+        schedulePaint(util.target, state);
+      }
+    }
+
+    setCharacterMaskZoom(args, util) {
+      const state = getState(util.target);
+      const { start, end } = indexRange(
+        Scratch.Cast.toNumber(args.START),
+        Scratch.Cast.toNumber(args.END)
+      );
+      const zoom = Scratch.Cast.toNumber(args.ZOOM);
+      let changed = false;
+      for (let idx = start; idx <= end; idx++) {
+        const existing = state.charMasks[idx];
+        if (!existing) continue;
+        if (existing.zoom === zoom) continue;
+        existing.zoom = zoom;
+        changed = true;
+      }
+      if (changed) {
+        state.charMasksVersion++;
+        schedulePaint(util.target, state);
+      }
+    }
+
+    setCharacterMaskRotation(args, util) {
+      const state = getState(util.target);
+      const { start, end } = indexRange(
+        Scratch.Cast.toNumber(args.START),
+        Scratch.Cast.toNumber(args.END)
+      );
+      const rotation = Scratch.Cast.toNumber(args.ROTATION);
+      let changed = false;
+      for (let idx = start; idx <= end; idx++) {
+        const existing = state.charMasks[idx];
+        if (!existing) continue;
+        if (existing.rotation === rotation) continue;
+        existing.rotation = rotation;
+        changed = true;
+      }
+      if (changed) {
+        state.charMasksVersion++;
+        schedulePaint(util.target, state);
+      }
+    }
+
+    setCharacterMaskDirection(args, util) {
+      const state = getState(util.target);
+      const { start, end } = indexRange(
+        Scratch.Cast.toNumber(args.START),
+        Scratch.Cast.toNumber(args.END)
+      );
+      const direction =
+        Scratch.Cast.toString(args.DIRECTION) || wipeDirectionBottomUp;
+      let changed = false;
+      for (let idx = start; idx <= end; idx++) {
+        const existing = state.charMasks[idx];
+        if (!existing) continue;
+        if (existing.direction === direction) continue;
+        existing.direction = direction;
+        changed = true;
+      }
+      if (changed) {
         state.charMasksVersion++;
         state.charMaskGeometryVersion++;
-        const costume = target.getCostumes()[target.currentCostume];
-        if (costume && runtime.renderer) {
-            runtime.renderer.updateDrawableSkinId(target.drawableID, costume.skinId);
-            runtime.requestRedraw();
-        }
+        schedulePaint(util.target, state);
+      }
     }
 
-    function startTypingCharacterHat(target, char, index) {
-        const current = {
-            char,
-            index
-        };
-        target._irisTypingChar = current;
-        const threads = runtime.startHats('g1nxIrisText_onCharacterType', null, target);
-        if (Array.isArray(threads)) {
-            for (const thread of threads) {
-                thread._irisChar = current;
-            }
-        }
-        target._irisTypingChar = null;
+    setCharacterMaskSeamless(args, util) {
+      const state = getState(util.target);
+      const { start, end } = indexRange(
+        Scratch.Cast.toNumber(args.START),
+        Scratch.Cast.toNumber(args.END)
+      );
+      const seamless =
+        Scratch.Cast.toString(args.SEAMLESS).toLowerCase() === "on";
+      let changed = false;
+      for (let idx = start; idx <= end; idx++) {
+        const existing = state.charMasks[idx];
+        if (!existing || existing.seamless === seamless) continue;
+        existing.seamless = seamless;
+        changed = true;
+      }
+      if (changed) {
+        state.charMasksVersion++;
+        state.charMaskGeometryVersion++;
+        schedulePaint(util.target, state);
+      }
     }
 
-    function startTypingFinishedHat(target) {
-        runtime.startHats('g1nxIrisText_onTypingFinished', null, target);
+    setCharacterMaskTiling(args, util) {
+      const state = getState(util.target);
+      const tiling = Scratch.Cast.toString(args.TILING).trim().toLowerCase();
+      if (!Object.prototype.hasOwnProperty.call(maskTilingModes, tiling))
+        return;
+      if (state.maskTiling === tiling) return;
+      state.maskTiling = tiling;
+      state.charMasksVersion++;
+      schedulePaint(util.target, state);
     }
 
-    function startCharAnimationFinishedHat(target) {
-        runtime.startHats('g1nxIrisText_onCharAnimationFinished', null, target);
+    clearCharacterMask(args, util) {
+      const state = getState(util.target);
+      const { start, end } = indexRange(
+        Scratch.Cast.toNumber(args.START),
+        Scratch.Cast.toNumber(args.END)
+      );
+      let changed = false;
+      for (let idx = start; idx <= end; idx++) {
+        if (clearCharMaskForIndex(state, idx)) changed = true;
+      }
+      if (changed) schedulePaint(util.target, state);
     }
 
-    function taggedCharacterIndices(target, tag) {
-        const state = getState(target);
-        const shapeKey = getShapeKey(state);
-        let cache = state.taggedIndicesCache;
-        if (!cache || state.taggedIndicesCacheKey !== shapeKey) {
-            cache = new Map();
-            state.taggedIndicesCache = cache;
-            state.taggedIndicesCacheKey = shapeKey;
-        }
-        let indices = cache.get(tag);
-        if (indices) return indices;
-
-        const chars = parseRichText(state.rawText, state.baseStyle);
-        indices = [];
-        for (let index = 0; index < chars.length; index++) {
-            if (chars[index].tags.includes(tag)) indices.push(index);
-        }
-        cache.set(tag, indices);
-        return indices;
+    clearAllCharacterMasks(args, util) {
+      const state = getState(util.target);
+      if (!Object.keys(state.charMasks).length) return;
+      state.charMasks = {};
+      state.charMasksVersion++;
+      state.charMaskGeometryVersion++;
+      schedulePaint(util.target, state);
     }
 
-    function charLineIndices(target) {
-        const state = getState(target);
-        const shapeKey = getShapeKey(state);
-        if (state.charLineIndicesCache && state.charLineIndicesCacheKey === shapeKey) {
-            return state.charLineIndicesCache;
-        }
-        const chars = parseRichText(state.rawText, state.baseStyle);
-        const indices = [];
-        let line = 1;
-        for (let index = 0; index < chars.length; index++) {
-            if (chars[index].char === '\n') {
-                line++;
-                continue;
-            }
-            indices.push({ charIndex: index, line });
-        }
-        state.charLineIndicesCache = indices;
-        state.charLineIndicesCacheKey = shapeKey;
-        return indices;
+    characterHasMask(args, util) {
+      const state = getState(util.target);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      return !!state.charMasks[idx];
     }
 
-    const wordSplitRe = /\S+/g;
-
-    function wordSpans(target) {
-        const state = getState(target);
-        const shapeKey = getShapeKey(state);
-        if (state.wordSpansCache && state.wordSpansCacheKey === shapeKey) {
-            return state.wordSpansCache;
-        }
-        const plain = stripMarkup(state.rawText);
-        const spans = [];
-        wordSplitRe.lastIndex = 0;
-        let match;
-        while ((match = wordSplitRe.exec(plain)) !== null) {
-            spans.push({ text: match[0], index: match.index, charIndex: match.index + 1 });
-        }
-        state.wordSpansCache = spans;
-        state.wordSpansCacheKey = shapeKey;
-        return spans;
+    getCharX(args, util) {
+      const state = getState(util.target);
+      flushRenderIfDirty(util.target);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      const box = state.charBoxes[idx];
+      return box ? box.x : 0;
     }
 
-    class IrisText {
-        constructor() {
-            this._onTargetRemoved = this._onTargetRemoved.bind(this);
-            this._onProjectStopAll = this._onProjectStopAll.bind(this);
-            this._onRuntimePaused = this._onRuntimePaused.bind(this);
-            this._onRuntimeUnpaused = this._onRuntimeUnpaused.bind(this);
-            if (runtime.ext_irisText && runtime.ext_irisText !== this) {
-                runtime.removeListener('targetWasRemoved', runtime.ext_irisText._onTargetRemoved);
-                runtime.removeListener('PROJECT_STOP_ALL', runtime.ext_irisText._onProjectStopAll);
-                if (typeof runtime.ext_irisText._onRuntimePaused === 'function') runtime.removeListener('RUNTIME_PAUSED', runtime.ext_irisText._onRuntimePaused);
-                if (typeof runtime.ext_irisText._onRuntimeUnpaused === 'function') runtime.removeListener('RUNTIME_UNPAUSED', runtime.ext_irisText._onRuntimeUnpaused);
-                if (typeof runtime.ext_irisText._destroyGlyphWorker === 'function') runtime.ext_irisText._destroyGlyphWorker();
-            }
-            runtime.on('targetWasRemoved', this._onTargetRemoved);
-            runtime.on('PROJECT_STOP_ALL', this._onProjectStopAll);
-            if (Scratch.extensions.isPenguinMod) {
-                runtime.on('RUNTIME_PAUSED', this._onRuntimePaused);
-                runtime.on('RUNTIME_UNPAUSED', this._onRuntimeUnpaused);
-            }
-            runtime.ext_irisText = this;
-            if (typeof runtime.registerCompiledExtensionBlocks === 'function') {
-                runtime.registerCompiledExtensionBlocks('irisText', this.getCompileInfo());
-            }
-            ensurePreDrawHook();
-            startGlyphWorker();
-            startupWarmup();
-        }
-
-        _onRuntimePaused() {
-            if (charAnimationsPausedAt !== null) return;
-            charAnimationsPausedAt = nowMs();
-            releaseAnimationTicker();
-        }
-
-        _onRuntimeUnpaused() {
-            if (charAnimationsPausedAt === null) return;
-            const pausedDuration = nowMs() - charAnimationsPausedAt;
-            for (const anim of charAnimations.values()) anim.startTime += pausedDuration;
-            charAnimationsPausedAt = null;
-            ensureAnimationTicker();
-        }
-
-        setPerfEnabled(enabled) {
-            perf.enabled = Scratch.Cast.toBoolean(enabled);
-        }
-
-        resetPerf() {
-            perf.stats.clear();
-        }
-
-        getPerfReport() {
-            return perfReport();
-        }
-
-        setGlyphWorkerEnabled(enabled) {
-            setGlyphWorkerEnabled(enabled);
-        }
-
-        getGlyphWorkerStatus() {
-            return glyphWorkerStatus();
-        }
-
-        _destroyGlyphWorker() {
-            destroyGlyphWorker();
-        }
-
-        *_repeatCompiledTag(tagInput, func, thread, target, stage) {
-            const tag = Scratch.Cast.toString(tagInput).toLowerCase();
-            const indices = taggedCharacterIndices(target, tag);
-            const rootFrame = thread.stackFrames[0];
-            rootFrame.irisTagCharacterNumber = 0;
-
-            for (const index of indices) {
-                rootFrame.irisTagCharacterNumber = index + 1;
-                yield* func(thread, target, runtime, stage);
-            }
-        }
-
-        *_repeatCompiledCharInLine(func, thread, target, stage) {
-            const entries = charLineIndices(target);
-            const rootFrame = thread.stackFrames[0];
-            rootFrame.irisTagCharacterNumber = 0;
-            rootFrame.irisLineNumber = 0;
-
-            for (const entry of entries) {
-                rootFrame.irisTagCharacterNumber = entry.charIndex + 1;
-                rootFrame.irisLineNumber = entry.line;
-                yield* func(thread, target, runtime, stage);
-            }
-        }
-
-        *_repeatCompiledWord(func, thread, target, stage) {
-            const words = wordSpans(target);
-            const rootFrame = thread.stackFrames[0];
-            rootFrame.irisWordNumber = 0;
-            rootFrame.irisWordValue = '';
-            rootFrame.irisTagCharacterNumber = 0;
-
-            for (let i = 0; i < words.length; i++) {
-                rootFrame.irisWordNumber = i + 1;
-                rootFrame.irisWordValue = words[i].text;
-                rootFrame.irisTagCharacterNumber = words[i].charIndex;
-                yield* func(thread, target, runtime, stage);
-            }
-        }
-
-        getCompileInfo() {
-            return {
-                ir: {
-                    repeatForTag: (generator, block) => ({
-                        kind: 'stack',
-                        tag: generator.descendInputOfBlock(block, 'TAG'),
-                        substack: generator.descendSubstack(block, 'SUBSTACK')
-                    }),
-                    repeatForCharInLine: (generator, block) => ({
-                        kind: 'stack',
-                        substack: generator.descendSubstack(block, 'SUBSTACK')
-                    }),
-                    repeatForEachWord: (generator, block) => ({
-                        kind: 'stack',
-                        substack: generator.descendSubstack(block, 'SUBSTACK')
-                    }),
-                    currentCharValue: () => ({
-                        kind: 'input'
-                    }),
-                    currentCharIndex: () => ({
-                        kind: 'input'
-                    }),
-                    currentLineIndex: () => ({
-                        kind: 'input'
-                    }),
-                    currentWordIndex: () => ({
-                        kind: 'input'
-                    }),
-                    currentWordValue: () => ({
-                        kind: 'input'
-                    })
-                },
-                js: {
-                    repeatForTag: (node, compiler, imports) => {
-                        const temp = compiler.source;
-                        compiler.source = '(function*(thread, target, runtime, stage) {\n';
-                        if (node.substack) {
-                            compiler.descendStack(node.substack, new imports.Frame(false));
-                        }
-                        compiler.source += '})';
-                        const funcExpr = compiler.source;
-                        compiler.source = temp;
-                        compiler.source += `yield* runtime.ext_irisText._repeatCompiledTag(${compiler.descendInput(node.tag).asString()}, ${funcExpr}, thread, target, stage);\n`;
-                    },
-                    repeatForCharInLine: (node, compiler, imports) => {
-                        const temp = compiler.source;
-                        compiler.source = '(function*(thread, target, runtime, stage) {\n';
-                        if (node.substack) {
-                            compiler.descendStack(node.substack, new imports.Frame(false));
-                        }
-                        compiler.source += '})';
-                        const funcExpr = compiler.source;
-                        compiler.source = temp;
-                        compiler.source += `yield* runtime.ext_irisText._repeatCompiledCharInLine(${funcExpr}, thread, target, stage);\n`;
-                    },
-                    repeatForEachWord: (node, compiler, imports) => {
-                        const temp = compiler.source;
-                        compiler.source = '(function*(thread, target, runtime, stage) {\n';
-                        if (node.substack) {
-                            compiler.descendStack(node.substack, new imports.Frame(false));
-                        }
-                        compiler.source += '})';
-                        const funcExpr = compiler.source;
-                        compiler.source = temp;
-                        compiler.source += `yield* runtime.ext_irisText._repeatCompiledWord(${funcExpr}, thread, target, stage);\n`;
-                    },
-                    currentCharValue: (node, compiler, imports) => {
-                        return new imports.TypedInput('(thread && thread._irisChar ? thread._irisChar.char : (target && target._irisTypingChar ? target._irisTypingChar.char : ""))', imports.TYPE_STRING);
-                    },
-                    currentCharIndex: (node, compiler, imports) => {
-                        return new imports.TypedInput('(thread && thread.stackFrames[0] && thread.stackFrames[0].irisTagCharacterNumber !== undefined ? thread.stackFrames[0].irisTagCharacterNumber : (thread && thread._irisChar ? thread._irisChar.index + 1 : (target && target._irisTypingChar ? target._irisTypingChar.index + 1 : 0)))', imports.TYPE_NUMBER);
-                    },
-                    currentLineIndex: (node, compiler, imports) => {
-                        return new imports.TypedInput('(thread && thread.stackFrames[0] && thread.stackFrames[0].irisLineNumber !== undefined ? thread.stackFrames[0].irisLineNumber : 0)', imports.TYPE_NUMBER);
-                    },
-                    currentWordIndex: (node, compiler, imports) => {
-                        return new imports.TypedInput('(thread && thread.stackFrames[0] && thread.stackFrames[0].irisWordNumber !== undefined ? thread.stackFrames[0].irisWordNumber : 0)', imports.TYPE_NUMBER);
-                    },
-                    currentWordValue: (node, compiler, imports) => {
-                        return new imports.TypedInput('(thread && thread.stackFrames[0] && thread.stackFrames[0].irisWordValue !== undefined ? thread.stackFrames[0].irisWordValue : "")', imports.TYPE_STRING);
-                    }
-                }
-            };
-        }
-
-        _onTargetRemoved(target) {
-            glyphWorker.waiters.delete(target);
-            const state = target.getCustomState(stateKey);
-            if (state && state.skinId !== null && runtime.renderer) {
-                runtime.renderer.destroySkin(state.skinId);
-                state.skinId = null;
-            }
-            clearCharAnimationsForTarget(target.id);
-            if (!charAnimations.size) releaseAnimationTicker();
-        }
-
-        _onProjectStopAll() {
-            runtime.targets.forEach(t => {
-                const state = t.getCustomState(stateKey);
-                if (state) state.isTyping = false;
-            });
-            charAnimations.clear();
-            charAnimationsByTarget.clear();
-            releaseAnimationTicker();
-        }
-
-        getInfo() {
-            return {
-                id: 'g1nxIrisText',
-                name: 'Iris Text',
-                docsURI: 'https://hackmd.io/@Gen1x01/iris-text',
-                color1: colorPrimary,
-                color2: colorSecondary,
-                color3: colorTertiary,
-                blockIconURI: blockIconURI,
-                blocks: [{
-                        blockType: Scratch.BlockType.LABEL,
-                        text: 'Display'
-                    },
-                    {
-                        opcode: 'setText',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'show text [TEXT]',
-                        arguments: {
-                            TEXT: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: defaultText
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'addLine',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'add line [TEXT]',
-                        arguments: {
-                            TEXT: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: "This is another line!"
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'clearText',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'show sprite (hide text)'
-                    },
-                    {
-                        opcode: 'renderNow',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'refresh text'
-                    },
-                    {
-                        blockType: Scratch.BlockType.LABEL,
-                        text: 'Style'
-                    },
-                    {
-                        opcode: 'setBaseColor',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set text color to [COLOR]',
-                        arguments: {
-                            COLOR: {
-                                type: Scratch.ArgumentType.COLOR
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setBaseSize',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set text size to [SIZE]',
-                        arguments: {
-                            SIZE: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 32
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setFont',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set font to [FONT]',
-                        arguments: {
-                            FONT: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'FONT',
-                                defaultValue: handwritingId
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setAlign',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'align text [ALIGN]',
-                        arguments: {
-                            ALIGN: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'ALIGN',
-                                defaultValue: 'center'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setSmoothing',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'smoothing [ENABLED]',
-                        hideFromPalette: true,
-                        arguments: {
-                            ENABLED: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'ONOFF',
-                                defaultValue: 'on'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setSmoothingForThisSprite',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'turn smoothing [ENABLED] for [SPRITE]',
-                        arguments: {
-                            ENABLED: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'ONOFF',
-                                defaultValue: 'on'
-                            },
-                            SPRITE: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'SPRITE',
-                                defaultValue: '_myself_'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setGlobalTextResolution',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set text resolution [RESOLUTION]',
-                        arguments: {
-                            RESOLUTION: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'TEXT_RESOLUTION',
-                                defaultValue: '3x'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setTextResolutionForSprite',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set text resolution [RESOLUTION] for [SPRITE]',
-                        arguments: {
-                            RESOLUTION: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'SPRITE_TEXT_RESOLUTION',
-                                defaultValue: '3x'
-                            },
-                            SPRITE: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'SPRITE',
-                                defaultValue: '_myself_'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'getTextResolution',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'text resolution for [TARGET]',
-                        arguments: {
-                            TARGET: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'TEXT_RESOLUTION_TARGET',
-                                defaultValue: '_global_'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setOffscreenCulling',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'offscreen culling (experimental) [ENABLED]',
-                        arguments: {
-                            ENABLED: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'ONOFF',
-                                defaultValue: 'off'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setEmojiMode',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set emoji mode to [MODE]',
-                        arguments: {
-                            MODE: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'EMOJI_MODE',
-                                defaultValue: 'colored'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setGrowDownwardOnly',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'grow downward only [ENABLED]',
-                        arguments: {
-                            ENABLED: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'ONOFF',
-                                defaultValue: 'off'
-                            }
-                        }
-                    },
-                    {
-                        blockType: Scratch.BlockType.LABEL,
-                        text: 'Typing'
-                    },
-                    {
-                        opcode: 'typeText',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'type [TEXT]',
-                        arguments: {
-                            TEXT: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: defaultText
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'typeNewLine',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'type new line [TEXT]',
-                        arguments: {
-                            TEXT: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: defaultText
-                            }
-                        }
-                    },
-					'---',
-                    {
-                        opcode: 'skipTyping',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'skip typing'
-                    },
-                    {
-                        opcode: 'stopTyping',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'stop typing'
-                    },
-                    {
-                        opcode: 'isTyping',
-                        blockType: Scratch.BlockType.BOOLEAN,
-                        text: 'is typing?'
-                    },
-					'---',
-                    {
-                        opcode: 'setTypingSpeed',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set typing speed for [GROUP] characters to [SECONDS] seconds',
-                        arguments: {
-                            GROUP: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'TYPING_GROUP',
-                                defaultValue: 'default'
-                            },
-                            SECONDS: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0.05
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setAllTypingSpeeds',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set typing speed for all categories to [SECONDS] seconds',
-                        arguments: {
-                            SECONDS: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0.05
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setCustomTypingSpeed',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set typing speed for custom characters [CHARS] to [SECONDS] seconds',
-                        arguments: {
-                            CHARS: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: '…'
-                            },
-                            SECONDS: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0.2
-                            }
-                        }
-                    },
-					'---',
-                    {
-                        opcode: 'onCharacterType',
-                        blockType: Scratch.BlockType.EVENT,
-                        isEdgeActivated: false,
-                        shouldRestartExistingThreads: false,
-                        text: 'on character type'
-                    },
-                    {
-                        opcode: 'onTypingFinished',
-                        blockType: Scratch.BlockType.EVENT,
-                        isEdgeActivated: false,
-                        shouldRestartExistingThreads: false,
-                        text: 'when typing finishes'
-                    },
-                    {
-                        blockType: Scratch.BlockType.LABEL,
-                        text: 'Text Shadow'
-                    },
-                    {
-                        opcode: 'setTextShadowEnabled',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'text shadow [ENABLED]',
-                        arguments: {
-                            ENABLED: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'ONOFF',
-                                defaultValue: 'on'
-                            }
-                        }
-                    },
-                    '---',
-                    {
-                        opcode: 'setTextShadowColor',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set shadow color to [COLOR]',
-                        arguments: {
-                            COLOR: {
-                                type: Scratch.ArgumentType.COLOR
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setTextShadowOpacity',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set shadow opacity to [PCT] %',
-                        arguments: {
-                            PCT: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 50
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setTextShadowBlur',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set shadow blur to [BLUR]',
-                        arguments: {
-                            BLUR: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 8
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setTextShadowOffset',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set shadow offset x [X] y [Y]',
-                        arguments: {
-                            X: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 4
-                            },
-                            Y: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 4
-                            }
-                        }
-                    },
-                    {
-                        blockType: Scratch.BlockType.LABEL,
-                        text: 'Text Background'
-                    },
-                    {
-                        opcode: 'setTextBackgroundEnabled',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'text background [ENABLED]',
-                        arguments: {
-                            ENABLED: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'ONOFF',
-                                defaultValue: 'on'
-                            }
-                        }
-                    },
-                    '---',
-                    {
-                        opcode: 'setTextBackgroundColor',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set text background color to [COLOR]',
-                        arguments: {
-                            COLOR: {
-                                type: Scratch.ArgumentType.COLOR
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setTextBackgroundOpacity',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set text background opacity to [PCT] %',
-                        arguments: {
-                            PCT: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 50
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setTextBackgroundRadius',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set text background radius to [RADIUS]',
-                        arguments: {
-                            RADIUS: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 8
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setTextBackgroundPadding',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set text background padding to [PADDING]',
-                        arguments: {
-                            PADDING: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 8
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setBackgroundBorder',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set background border color to [COLOR] size to [SIZE]',
-                        arguments: {
-                            COLOR: {
-                                type: Scratch.ArgumentType.COLOR
-                            },
-                            SIZE: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 2
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setBackgroundBorderColor',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set background border color to [COLOR]',
-                        arguments: {
-                            COLOR: {
-                                type: Scratch.ArgumentType.COLOR
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setBackgroundBorderSize',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set background border size to [SIZE]',
-                        arguments: {
-                            SIZE: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 2
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setBackgroundBorderRoundness',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set background border roundness to [ROUNDNESS] %',
-                        arguments: {
-                            ROUNDNESS: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 100
-                            }
-                        }
-                    },
-                    {
-                        blockType: Scratch.BlockType.LABEL,
-                        text: 'Text Border'
-                    },
-                    {
-                        opcode: 'setTextBorderEnabled',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'text border [ENABLED]',
-                        arguments: {
-                            ENABLED: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'ONOFF',
-                                defaultValue: 'on'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setTextBorderColor',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set text border color to [COLOR]',
-                        arguments: {
-                            COLOR: {
-                                type: Scratch.ArgumentType.COLOR
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setTextBorderOpacity',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set text border opacity to [PCT] %',
-                        arguments: {
-                            PCT: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 100
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setTextBorderSize',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set text border size to [SIZE]',
-                        arguments: {
-                            SIZE: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 2
-                            }
-                        }
-                    },
-                    {
-                        blockType: Scratch.BlockType.LABEL,
-                        text: 'Size Constraints'
-                    },
-                    {
-                        opcode: 'setMaxWidth',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set max width to [WIDTH]',
-                        arguments: {
-                            WIDTH: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 200
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setMaxHeight',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set max height to [HEIGHT]',
-                        arguments: {
-                            HEIGHT: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 200
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setMaxDimensions',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set max width to [WIDTH] and max height to [HEIGHT]',
-                        arguments: {
-                            WIDTH: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 200
-                            },
-                            HEIGHT: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 200
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'clearMaxDimensions',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'remove max width and height bounds'
-                    },
-                    {
-                        opcode: 'setLetterSpacing',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set letter spacing to [SPACE]',
-                        arguments: {
-                            SPACE: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setLineHeight',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set line height to [HEIGHT]',
-                        arguments: {
-                            HEIGHT: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1.2
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setListingPadding',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'listing padding [ENABLED]',
-                        arguments: {
-                            ENABLED: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'ONOFF',
-                                defaultValue: 'on'
-                            }
-                        }
-                    },
-                    {
-                        blockType: Scratch.BlockType.LABEL,
-                        text: 'Settings'
-                    },
-                    {
-                        opcode: 'setMasksToStageCoordinates',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'map masks to stage coordinates [ENABLED]',
-                        arguments: {
-                            ENABLED: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'ONOFF',
-                                defaultValue: 'on'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'exportSettings',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'export settings as JSON'
-                    },
-                    {
-                        opcode: 'applyExportSettings',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'apply JSON export settings [SETTINGS] to [SPRITE]',
-                        arguments: {
-                            SETTINGS: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: '{"version":1}'
-                            },
-                            SPRITE: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'SPRITE',
-                                defaultValue: '_myself_'
-                            }
-                        }
-                    },
-                    {
-                        blockType: Scratch.BlockType.LABEL,
-                        text: 'Image Dictionary'
-                    },
-                    {
-                        opcode: 'setImageEntry',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set image [NAME] to costume [COSTUME]',
-                        arguments: {
-                            NAME: { type: Scratch.ArgumentType.STRING, defaultValue: 'logo' },
-                            COSTUME: { type: Scratch.ArgumentType.STRING, menu: 'IMAGE_COSTUME', defaultValue: '' }
-                        }
-                    },
-                    {
-                        opcode: 'removeImageEntry',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'remove image [NAME]',
-                        arguments: { NAME: { type: Scratch.ArgumentType.STRING, defaultValue: 'logo' } }
-                    },
-                    {
-                        opcode: 'setImageEntrySize',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set size of icon [NAME] to [SIZE] %',
-                        arguments: {
-                            NAME: { type: Scratch.ArgumentType.STRING, defaultValue: 'logo' },
-                            SIZE: { type: Scratch.ArgumentType.NUMBER, defaultValue: 100 }
-                        }
-                    },
-                    {
-                        opcode: 'setDefaultImageSize',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set default icon size to [SIZE] %',
-                        arguments: {
-                            SIZE: { type: Scratch.ArgumentType.NUMBER, defaultValue: 100 }
-                        }
-                    },
-                    {
-                        opcode: 'setImageSmoothing',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'image smoothing [ENABLED]',
-                        arguments: {
-                            ENABLED: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'ONOFF',
-                                defaultValue: 'on'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'imageMarkup',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'icon [NAME] at size [SIZE] %',
-                        arguments: {
-                            NAME: { type: Scratch.ArgumentType.STRING, defaultValue: 'logo' },
-                            SIZE: { type: Scratch.ArgumentType.STRING, menu: 'ICON_SIZE', defaultValue: 'default' }
-                        }
-                    },
-                    {
-                        opcode: 'exportImageDictionary',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'image dictionary as JSON'
-                    },
-                    {
-                        opcode: 'applyImageDictionary',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'load image dictionary JSON [JSON]',
-                        arguments: { JSON: { type: Scratch.ArgumentType.STRING, defaultValue: '{"version":1,"images":{}}' } }
-                    },
-                    {
-                        blockType: Scratch.BlockType.LABEL,
-                        text: 'Tag Loops'
-                    },
-                    {
-                        opcode: 'repeatForTag',
-                        blockType: Scratch.BlockType.LOOP,
-                        text: 'repeat for blocks in tag [TAG] [CHAR]',
-                        branchCount: 1,
-                        arguments: {
-                            TAG: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: 'shake'
-                            },
-                            CHAR: {
-                                type: Scratch.ArgumentType.STRING,
-                                fillIn: 'currentCharIndex'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'repeatForEachChar',
-                        blockType: Scratch.BlockType.LOOP,
-                        text: 'repeat for each character [CHAR]',
-                        branchCount: 1,
-                        arguments: {
-                            CHAR: {
-                                type: Scratch.ArgumentType.STRING,
-                                fillIn: 'currentCharIndex'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'currentCharIndex',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'character #',
-                        canDragDuplicate: true,
-                        hideFromPalette: true
-                    },
-                    '---',
-                    {
-                        opcode: 'repeatForCharInLine',
-                        blockType: Scratch.BlockType.LOOP,
-                        text: 'repeat for each character in line [CHAR] [LINE]',
-                        branchCount: 1,
-                        arguments: {
-                            CHAR: {
-                                type: Scratch.ArgumentType.STRING,
-                                fillIn: 'currentCharIndex'
-                            },
-                            LINE: {
-                                type: Scratch.ArgumentType.STRING,
-                                fillIn: 'currentLineIndex'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'currentLineIndex',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'line #',
-                        canDragDuplicate: true,
-                        hideFromPalette: true
-                    },
-                    '---',
-                    {
-                        opcode: 'repeatForEachWord',
-                        blockType: Scratch.BlockType.LOOP,
-                        text: 'repeat for each word in text [WORD] [CHAR]',
-                        branchCount: 1,
-                        arguments: {
-                            WORD: {
-                                type: Scratch.ArgumentType.STRING,
-                                fillIn: 'currentWordIndex'
-                            },
-                            CHAR: {
-                                type: Scratch.ArgumentType.STRING,
-                                fillIn: 'currentCharIndex'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'currentWordIndex',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'word #',
-                        canDragDuplicate: true,
-                        hideFromPalette: true
-                    },
-                    {
-                        opcode: 'currentWordValue',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'current word',
-                        canDragDuplicate: true,
-                        hideFromPalette: true
-                    },
-                    {
-                        blockType: Scratch.BlockType.LABEL,
-                        text: 'Character Transforms'
-                    },
-                    {
-                        opcode: 'setResetCharTransformsOnText',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'reset character transforms on show/type text [ENABLED]',
-                        arguments: {
-                            ENABLED: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'ONOFF',
-                                defaultValue: 'on'
-                            }
-                        }
-                    },
-                    '---',
-                    {
-                        opcode: 'setCharPos',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set character [INDEX] position to x: [X] y: [Y]',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            X: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            },
-                            Y: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'changeCharPos',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'change character [INDEX] position by x: [X] y: [Y]',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            X: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            },
-                            Y: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setCharAxisPos',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set character [INDEX] [AXIS] to [VALUE]',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            AXIS: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'AXIS',
-                                defaultValue: 'x'
-                            },
-                            VALUE: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            }
-                        }
-                    },
-                    '---',
-                    {
-                        opcode: 'setCharRotation',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set character [INDEX] rotation to [DEG] degrees',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            DEG: {
-                                type: Scratch.ArgumentType.ANGLE,
-                                defaultValue: 0
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'changeCharRotation',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'change character [INDEX] rotation by [DEG] degrees',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            DEG: {
-                                type: Scratch.ArgumentType.ANGLE,
-                                defaultValue: 0
-                            }
-                        }
-                    },
-                    '---',
-                    {
-                        opcode: 'setCharScale',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set character [INDEX] scale to [PCT] %',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            PCT: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 100
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setCharacterDimensions',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set character [INDEX] dimension offsets x [X] y [Y]',
-                        arguments: {
-                            INDEX: { type: Scratch.ArgumentType.NUMBER, defaultValue: 1 },
-                            X: { type: Scratch.ArgumentType.NUMBER, defaultValue: 0 },
-                            Y: { type: Scratch.ArgumentType.NUMBER, defaultValue: 0 }
-                        }
-                    },
-                    {
-                        opcode: 'changeCharacterDimensions',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'change character [INDEX] dimension offsets by x [X] y [Y]',
-                        arguments: {
-                            INDEX: { type: Scratch.ArgumentType.NUMBER, defaultValue: 1 },
-                            X: { type: Scratch.ArgumentType.NUMBER, defaultValue: 0 },
-                            Y: { type: Scratch.ArgumentType.NUMBER, defaultValue: 0 }
-                        }
-                    },
-                    {
-                        opcode: 'setCharOpacity',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set character [INDEX] opacity to [PCT] %',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            PCT: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 100
-                            }
-                        }
-                    },
-                    '---',
-                    {
-                        opcode: 'setCharColor',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set character [INDEX] color to [COLOR]',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            COLOR: {
-                                type: Scratch.ArgumentType.COLOR
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'clearCharColor',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'clear character [INDEX] color override',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setCharEffect',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set character [INDEX] [EFFECT] effect to [VALUE]',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            EFFECT: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'EFFECT',
-                                defaultValue: 'whirl'
-                            },
-                            VALUE: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 50
-                            }
-                        }
-                    },
-                    '---',
-                    {
-                        opcode: 'animateChar',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'animate character [INDEX] [PROPERTY] to [VALUE] over [SECS] secs easing [EASING] [DIRECTION]',
-                        hideFromPalette: true,
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            PROPERTY: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'ANIMATE_PROPERTY',
-                                defaultValue: 'y'
-                            },
-                            VALUE: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            },
-                            SECS: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            EASING: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'EASING',
-                                defaultValue: 'linear'
-                            },
-                            DIRECTION: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'EASING_DIRECTION',
-                                defaultValue: 'out'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'animateCharNew',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'animate character [INDEX] [PROPERTY] to [VALUE] over [SECS] secs easing [EASING] [DIRECTION] and [WAIT]',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            PROPERTY: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'ANIMATE_PROPERTY',
-                                defaultValue: 'y'
-                            },
-                            VALUE: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            },
-                            SECS: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            EASING: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'EASING',
-                                defaultValue: 'linear'
-                            },
-                            DIRECTION: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'EASING_DIRECTION',
-                                defaultValue: 'out'
-                            },
-                            WAIT: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'WAIT_MODE',
-                                defaultValue: "don't wait"
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'stopCharAnimations',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'stop animations for character [INDEX]',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'onCharAnimationFinished',
-                        blockType: Scratch.BlockType.EVENT,
-                        isEdgeActivated: false,
-                        shouldRestartExistingThreads: false,
-                        text: 'when a character animation finishes'
-                    },
-                    '---',
-                    {
-                        opcode: 'resetCharTransform',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'reset character [INDEX] transform',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'resetAllCharTransforms',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'reset all character transforms'
-                    },
-                    {
-                        blockType: Scratch.BlockType.LABEL,
-                        text: 'Character Style'
-                    },
-                    {
-                        opcode: 'getCharacterStyle',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'style of character [INDEX] as JSON',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setCharacterStyle',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set style of character [INDEX] to JSON [STYLE]',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            STYLE: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: '{"color":"#9966ff","bold":false,"italic":false,"underline":false,"strike":false,"size":32,"font":"Handwriting","tags":[]}'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'resetCharacterStyle',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'reset style of character [INDEX]',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            }
-                        }
-                    },
-                    {
-                        blockType: Scratch.BlockType.LABEL,
-                        text: 'Character Mask'
-                    },
-                    {
-                        opcode: 'setCharacterMaskTiling',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set sprite mask tiling to [TILING]',
-                        arguments: {
-                            TILING: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'MASK_TILING',
-                                defaultValue: maskTilingDefault
-                            }
-                        }
-                    },
-                    '---',
-                    {
-                        opcode: 'setCharacterMask',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set character [START] to [END] mask to costume [COSTUME]',
-                        arguments: {
-                            START: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            END: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            COSTUME: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'MASK_COSTUME'
-                            }
-                        }
-                    },
-                    '---',
-                    {
-                        opcode: 'setCharacterMaskCoverage',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set character [START] to [END] mask coverage to [COVERAGE] %',
-                        arguments: {
-                            START: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            END: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            COVERAGE: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 100
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setCharacterMaskDirection',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set character [START] to [END] mask direction to [DIRECTION]',
-                        arguments: {
-                            START: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            END: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            DIRECTION: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'WIPE_DIRECTION'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setCharacterMaskSeamless',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set character [START] to [END] mask seamless [SEAMLESS]',
-                        arguments: {
-                            START: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            END: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            SEAMLESS: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'ONOFF'
-                            }
-                        }
-                    },
-                    '---',
-                    {
-                        opcode: 'setCharacterMaskOpacity',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set character [START] to [END] mask opacity to [OPACITY] %',
-                        arguments: {
-                            START: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            END: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            OPACITY: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 100
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setCharacterMaskBlur',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set character [START] to [END] mask blur to [BLUR]',
-                        arguments: {
-                            START: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            END: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            BLUR: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 2
-                            }
-                        }
-                    },
-                    '---',
-                    {
-                        opcode: 'setCharacterMaskPosition',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set character [START] to [END] mask position to x [X] y [Y]',
-                        arguments: {
-                            START: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            END: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            X: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            },
-                            Y: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'changeCharacterMaskPosition',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'change character [START] to [END] mask position by x [X] y [Y]',
-                        arguments: {
-                            START: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            END: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            X: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            },
-                            Y: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setCharacterMaskZoom',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set character [START] to [END] mask zoom to [ZOOM] %',
-                        arguments: {
-                            START: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            END: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            ZOOM: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 100
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'setCharacterMaskRotation',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'set character [START] to [END] mask rotation to [ROTATION]',
-                        arguments: {
-                            START: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            END: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            ROTATION: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            }
-                        }
-                    },
-                    '---',
-                    {
-                        opcode: 'clearCharacterMask',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'clear character [START] to [END] mask',
-                        arguments: {
-                            START: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            END: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'clearAllCharacterMasks',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'clear all character masks'
-                    },
-                    {
-                        opcode: 'characterHasMask',
-                        blockType: Scratch.BlockType.BOOLEAN,
-                        text: 'character [INDEX] has a mask?',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            }
-                        }
-                    },
-                    {
-                        blockType: Scratch.BlockType.LABEL,
-                        text: 'Performance'
-                    },
-                    {
-                        opcode: 'setPerformanceEnabled',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'performance report [ENABLED]',
-                        arguments: {
-                            ENABLED: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'ONOFF',
-                                defaultValue: 'off'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'resetPerformance',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'reset performance stats'
-                    },
-                    {
-                        opcode: 'getPerformanceReport',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'performance report'
-                    },
-                    {
-                        opcode: 'setGlyphWorkerEnabledBlock',
-                        blockType: Scratch.BlockType.COMMAND,
-                        text: 'glyph worker [ENABLED]',
-                        arguments: {
-                            ENABLED: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'ONOFF',
-                                defaultValue: 'on'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'getGlyphWorkerStatusBlock',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'glyph worker status'
-                    },
-                    {
-                        blockType: Scratch.BlockType.LABEL,
-                        text: 'Text Info'
-                    },
-                    {
-                        opcode: 'getCharX',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'x position of character [INDEX]',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'getCharY',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'y position of character [INDEX]',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'getCharAt',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'character [INDEX] of the text',
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'getCharDimension',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'character [INDEX] [DIMENSION]',
-                        disableMonitor: true,
-                        arguments: {
-                            INDEX: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            },
-                            DIMENSION: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'DIMENSION',
-                                defaultValue: 'width'
-                            }
-                        }
-                    },
-					'---',
-                    {
-                        opcode: 'getCharCount',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'number of characters'
-                    },
-                    {
-                        opcode: 'getPlainText',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'displayed text (no markup)'
-                    },
-                    {
-                        opcode: 'getFinalText',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'total final text (no markup)'
-                    },
-                    {
-                        opcode: 'getExactTextWidth',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'text width',
-                        disableMonitor: true
-                    },
-                    {
-                        opcode: 'getExactTextHeight',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'text height',
-                        disableMonitor: true
-                    },
-                    {
-                        blockType: Scratch.BlockType.LABEL,
-                        text: 'Markup Helpers'
-                    },
-                    {
-                        opcode: 'colorMarkup',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'color [TEXT] as [COLOR]',
-                        arguments: {
-                            TEXT: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: 'rainbow'
-                            },
-                            COLOR: {
-                                type: Scratch.ArgumentType.COLOR
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'gradientMarkup',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'gradient [TEXT] with colors [COLORS] as [TYPE] at angle [ANGLE]',
-                        arguments: {
-                            TEXT: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: 'sunset'
-                            },
-                            COLORS: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: '#ff7e5f,#feb47b'
-                            },
-                            TYPE: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'GRADIENT_TYPE',
-                                defaultValue: gradientTypeLinear
-                            },
-                            ANGLE: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'shadowMarkup',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'shadow [TEXT] with color [COLOR] opacity [OPACITY] % blur [BLUR] offset x [OFFSET_X] y [OFFSET_Y]',
-                        arguments: {
-                            TEXT: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: 'dramatic'
-                            },
-                            COLOR: {
-                                type: Scratch.ArgumentType.COLOR
-                            },
-                            OPACITY: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 50
-                            },
-                            BLUR: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 8
-                            },
-                            OFFSET_X: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            },
-                            OFFSET_Y: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'borderMarkup',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'border [TEXT] with color [COLOR] opacity [OPACITY] % size [SIZE]',
-                        arguments: {
-                            TEXT: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: 'outlined'
-                            },
-                            COLOR: {
-                                type: Scratch.ArgumentType.COLOR
-                            },
-                            OPACITY: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 100
-                            },
-                            SIZE: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 2
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'arrangeMarkup',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'arrange [TEXT] using shape code [CODE]',
-                        arguments: {
-                            TEXT: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: 'ARRANGE'
-                            },
-                            CODE: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: '100*cos(i*2*pi/max(n,1))|100*sin(i*2*pi/max(n,1))'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'arrangementCodePreset',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'shape code preset [SHAPE] size [SIZE]',
-                        arguments: {
-                            SHAPE: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'ARRANGEMENT_SHAPE',
-                                defaultValue: 'circle'
-                            },
-                            SIZE: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 100
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'dimensionsMarkup',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'dimensions of [TEXT] offset by x [X] and y [Y]',
-                        arguments: {
-                            TEXT: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: 'stretched text'
-                            },
-                            X: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            },
-                            Y: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'perspectiveMarkup',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'perspective [TEXT] to x [X] y [Y] rotation [ROTATION] scale [SCALE] %',
-                        arguments: {
-                            TEXT: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: 'PERSPECTIVE'
-                            },
-                            X: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            },
-                            Y: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            },
-                            ROTATION: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0
-                            },
-                            SCALE: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 45
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'styleMarkup',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'style [TEXT] as [STYLE]',
-                        arguments: {
-                            TEXT: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: 'important'
-                            },
-                            STYLE: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'STYLE',
-                                defaultValue: 'bold'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'sizeMarkup',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'size [TEXT] as [SIZE]',
-                        arguments: {
-                            TEXT: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: 'BIG'
-                            },
-                            SIZE: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 48
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'blurMarkup',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'blur [TEXT] by [INTENSITY] %',
-                        arguments: {
-                            TEXT: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: 'hazy'
-                            },
-                            INTENSITY: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 50
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'layerMarkup',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'layer [TEXT] on layer [LAYER]',
-                        arguments: {
-                            TEXT: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: 'on top'
-                            },
-                            LAYER: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 1
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'effectMarkup',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'apply [EFFECT] effect [VALUE] to [TEXT]',
-                        arguments: {
-                            TEXT: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: 'twisted'
-                            },
-                            EFFECT: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'EFFECT',
-                                defaultValue: 'whirl'
-                            },
-                            VALUE: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 50
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'fontMarkup',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'font [TEXT] as [FONT]',
-                        arguments: {
-                            TEXT: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: 'different'
-                            },
-                            FONT: {
-                                type: Scratch.ArgumentType.STRING,
-                                menu: 'FONT',
-                                defaultValue: handwritingId
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'tagMarkup',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'tag [TEXT] as [TAG]',
-                        arguments: {
-                            TEXT: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: 'wobble'
-                            },
-                            TAG: {
-                                type: Scratch.ArgumentType.STRING,
-                                defaultValue: 'shake'
-                            }
-                        }
-                    },
-                    {
-                        opcode: 'waitMarkup',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'wait [SECONDS] seconds',
-                        arguments: {
-                            SECONDS: {
-                                type: Scratch.ArgumentType.NUMBER,
-                                defaultValue: 0.5
-                            }
-                        }
-                    }
-                ],
-                menus: {
-                    ONOFF: {
-                        items: ['on', 'off']
-                    },
-                    TEXT_RESOLUTION: {
-                        items: renderResolutionModes
-                    },
-                    SPRITE_TEXT_RESOLUTION: {
-                        items: ['global', ...renderResolutionModes]
-                    },
-                    TEXT_RESOLUTION_TARGET: {
-                        items: 'getTextResolutionTargetMenuItems'
-                    },
-                    EMOJI_MODE: {
-                        items: ['colored', 'native']
-                    },
-                    ALIGN: {
-                        items: ['left', 'center', 'right', 'justify']
-                    },
-                    STYLE: {
-                        items: ['bold', 'italic', 'underline', 'strikethrough']
-                    },
-                    GRADIENT_TYPE: {
-                        items: [gradientTypeLinear, gradientTypeRadial, gradientTypeConic]
-                    },
-                    ARRANGEMENT_SHAPE: {
-                        items: ['circle', 'square', 'line', 'wave', 'spiral']
-                    },
-                    TYPING_GROUP: {
-                        items: ['default', 'symbols', 'punctuation', 'numbers']
-                    },
-                    FONT: {
-                        items: 'getFontMenuItems',
-                        isTypeable: true,
-                        acceptText: true // for my 3 nitrobolt users :P
-                    },
-                    ICON_SIZE: {
-                        items: ['default'],
-                        isTypeable: true,
-                        acceptText: true
-                    },
-                    SPRITE: {
-                        items: 'getSpriteMenuItems'
-                    },
-                    MASK_COSTUME: {
-                        items: 'getMaskCostumeMenuItems'
-                    },
-                    IMAGE_COSTUME: {
-                        items: 'getImageCostumeMenuItems'
-                    },
-                    WIPE_DIRECTION: {
-                        items: [wipeDirectionBottomUp, wipeDirectionLeftRight, wipeDirectionUpDown, wipeDirectionRightLeft]
-                    },
-                    MASK_TILING: {
-                        items: maskTilingNames
-                    },
-                    AXIS: {
-                        items: ['x', 'y']
-                    },
-                    ANIMATE_PROPERTY: {
-                        items: ['x', 'y', 'rotation', 'opacity', 'scale']
-                    },
-                    EASING: {
-                        items: ['linear', 'sine', 'quad', 'cubic', 'quart', 'quint', 'expo', 'circ', 'back', 'elastic', 'bounce']
-                    },
-                    EASING_DIRECTION: {
-                        items: ['in', 'out', 'in out']
-                    },
-                    WAIT_MODE: {
-                        items: ['wait', "don't wait"]
-                    },
-                    DIMENSION: {
-                        items: ['width', 'height']
-                    },
-                    EFFECT: {
-                        items: effectNames
-                    }
-                }
-            };
-        }
-
-        setPerformanceEnabled(args, util) {
-            this.setPerfEnabled(args.ENABLED === 'on');
-        }
-
-        resetPerformance(args, util) {
-            this.resetPerf();
-        }
-
-        getPerformanceReport(args, util) {
-            return JSON.stringify(this.getPerfReport());
-        }
-
-        setGlyphWorkerEnabledBlock(args, util) {
-            this.setGlyphWorkerEnabled(args.ENABLED === 'on');
-        }
-
-        getGlyphWorkerStatusBlock(args, util) {
-            return JSON.stringify(this.getGlyphWorkerStatus());
-        }
-
-        setText(args, util) {
-            const state = getState(util.target);
-            const frame = util.stackFrame;
-
-            if (frame.irisStages === undefined) {
-                const text = Scratch.Cast.toString(args.TEXT);
-                state.finalText = stripMarkup(text);
-                state.visible = true;
-                if (state.resetCharTransformsOnText) resetCharacterTransformsState(state);
-                clearTypingBox(state);
-                frame.irisStages = splitWaitStages(text);
-                frame.irisStageIndex = 0;
-                frame.irisToken = ++state.revealToken;
-                frame.irisWaitUntil = null;
-            }
-
-            if (state.revealToken !== frame.irisToken) return;
-
-            if (frame.irisWaitUntil !== null) {
-                if (Date.now() < frame.irisWaitUntil) {
-                    util.yieldTick();
-                    return;
-                }
-                frame.irisWaitUntil = null;
-            }
-
-            const stage = frame.irisStages[frame.irisStageIndex];
-            if (state.rawText !== stage.text) {
-                state.rawText = stage.text;
-                state.paintDirty = true;
-            }
-            if (state.paintDirty || !state.hasPaintedOnce) {
-                scheduleTextRender(util.target);
-            }
-
-            frame.irisStageIndex++;
-            if (frame.irisStageIndex >= frame.irisStages.length) return;
-
-            frame.irisWaitUntil = Date.now() + stage.waitAfter * 1000;
-            util.yieldTick();
-        }
-
-        addLine(args, util) {
-            const state = getState(util.target);
-            const frame = util.stackFrame;
-
-            if (frame.irisStages === undefined) {
-                const text = Scratch.Cast.toString(args.TEXT);
-                const existingText = state.visible ? state.rawText : '';
-                const linePrefix = existingText ? '\n' : '';
-                if (state.resetCharTransformsOnText) resetCharacterTransformsState(state);
-                state.revealToken++;
-                state.typingControl = null;
-                state.isTyping = false;
-                clearTypingBox(state);
-                state.finalText = stripMarkup(existingText + linePrefix + text);
-                state.visible = true;
-                frame.irisStages = splitWaitStages(text);
-                frame.irisStageIndex = 0;
-                frame.irisToken = state.revealToken;
-                frame.irisWaitUntil = null;
-                frame.irisExistingText = existingText + linePrefix;
-            }
-
-            if (state.revealToken !== frame.irisToken) return;
-
-            if (frame.irisWaitUntil !== null) {
-                if (Date.now() < frame.irisWaitUntil) {
-                    util.yieldTick();
-                    return;
-                }
-                frame.irisWaitUntil = null;
-            }
-
-            const stage = frame.irisStages[frame.irisStageIndex];
-            const rawText = frame.irisExistingText + stage.text;
-            if (state.rawText !== rawText) {
-                state.rawText = rawText;
-                state.paintDirty = true;
-                state.paintFingerprint = null;
-            }
-            if (state.paintDirty || !state.hasPaintedOnce) {
-                scheduleTextRender(util.target);
-            }
-
-            frame.irisStageIndex++;
-            if (frame.irisStageIndex >= frame.irisStages.length) return;
-
-            frame.irisWaitUntil = Date.now() + stage.waitAfter * 1000;
-            util.yieldTick();
-        }
-
-        _typeText(args, util, appendLine) {
-            const state = getState(util.target);
-            const frame = util.stackFrame;
-
-            if (frame.irisTypingSteps === undefined) {
-                const text = Scratch.Cast.toString(args.TEXT);
-                const existingText = appendLine && state.visible ? state.rawText : '';
-                const linePrefix = appendLine && existingText ? '\n' : '';
-                state.rawText = existingText + linePrefix;
-                state.typingFullRaw = state.rawText + text;
-                state.finalText = stripMarkup(state.typingFullRaw);
-                state.visible = true;
-                if (state.resetCharTransformsOnText) resetCharacterTransformsState(state);
-                state.revealToken++;
-                state.typingControl = null;
-                state.typingBoxKey = null;
-                frame.irisTypingSteps = splitTypingSteps(text);
-                frame.irisTypingStepIndex = 0;
-                frame.irisTypingCharIndex = stripMarkup(existingText + linePrefix).length;
-                frame.irisTypedText = state.rawText;
-                frame.irisTypingToken = state.revealToken;
-                frame.irisTypingWaitUntil = null;
-                state.isTyping = true;
-            }
-
-            if (state.revealToken !== frame.irisTypingToken) return;
-
-            if (state.typingControl === 'stop') {
-                state.typingControl = null;
-                state.finalText = stripMarkup(state.rawText);
-                clearTypingBox(state);
-                schedulePaint(util.target, state);
-                state.isTyping = false;
-                return;
-            }
-
-            if (state.typingControl === 'skip') {
-                while (frame.irisTypingStepIndex < frame.irisTypingSteps.length) {
-                    frame.irisTypedText += frame.irisTypingSteps[frame.irisTypingStepIndex++].content;
-                }
-                state.rawText = frame.irisTypedText;
-                state.typingControl = null;
-                clearTypingBox(state);
-                schedulePaint(util.target, state);
-                state.isTyping = false;
-                startTypingFinishedHat(util.target);
-                return;
-            }
-
-            if (frame.irisTypingWaitUntil !== null) {
-                if (Date.now() < frame.irisTypingWaitUntil) {
-                    util.yieldTick();
-                    return;
-                }
-                frame.irisTypingWaitUntil = null;
-            }
-
-            while (frame.irisTypingStepIndex < frame.irisTypingSteps.length) {
-                const step = frame.irisTypingSteps[frame.irisTypingStepIndex++];
-                if (step.wait !== undefined) {
-                    if (step.wait > 0) {
-                        frame.irisTypingWaitUntil = Date.now() + step.wait * 1000;
-                        util.yieldTick();
-                        return;
-                    }
-                    continue;
-                }
-                frame.irisTypedText += step.content;
-                if (step.image) {
-                    state.rawText = frame.irisTypedText;
-                    schedulePaint(util.target, state);
-                    frame.irisTypingCharIndex++;
-                    continue;
-                }
-                if (step.char === null) continue;
-
-                state.rawText = frame.irisTypedText;
-                schedulePaint(util.target, state);
-                startTypingCharacterHat(util.target, step.char, frame.irisTypingCharIndex++);
-
-                const delay = Math.max(0, Scratch.Cast.toNumber(typingDelayForCharacter(state, step.char)));
-                if (delay > 0) {
-                    frame.irisTypingWaitUntil = Date.now() + delay * 1000;
-                    util.yieldTick();
-                    return;
-                }
-            }
-
-            state.rawText = frame.irisTypedText;
-            clearTypingBox(state);
-            schedulePaint(util.target, state);
-            state.isTyping = false;
-            startTypingFinishedHat(util.target);
-        }
-
-        typeText(args, util) {
-            this._typeText(args, util, false);
-        }
-
-        typeNewLine(args, util) {
-            this._typeText(args, util, true);
-        }
-
-        skipTyping(args, util) {
-            getState(util.target).typingControl = 'skip';
-        }
-
-        stopTyping(args, util) {
-            getState(util.target).typingControl = 'stop';
-        }
-
-        isTyping(args, util) {
-            return !!getState(util.target).isTyping;
-        }
-
-        clearText(args, util) {
-            clearTarget(util.target);
-        }
-
-        renderNow(args, util) {
-            const state = getState(util.target);
-            if (!state.visible) return;
-            if (!state.paintDirty && !pendingRenderTargets.has(util.target)) return;
-            return flushRenderIfDirty(util.target);
-        }
-
-        setBaseColor(args, util) {
-            const state = getState(util.target);
-            const color = Scratch.Cast.toString(args.COLOR);
-            if (state.baseStyle.color === color) return;
-            state.baseStyle.color = color;
-            schedulePaint(util.target, state);
-        }
-
-        setBaseSize(args, util) {
-            const state = getState(util.target);
-            const size = Math.max(1, Scratch.Cast.toNumber(args.SIZE));
-            if (state.baseStyle.size === size) return;
-            state.baseStyle.size = size;
-            schedulePaint(util.target, state);
-        }
-
-        setFont(args, util) {
-            const state = getState(util.target);
-            const requested = Scratch.Cast.toString(args.FONT);
-            const font = requested === randomId ?
-                randomFontOtherThan(state.baseStyle.font) :
-                requested;
-            if (state.baseStyle.font === font) return;
-            state.baseStyle.font = font;
-            schedulePaint(util.target, state);
-        }
-
-        getFontMenuItems() {
-            return buildFontMenuItems();
-        }
-
-        getSpriteMenuItems() {
-            const items = [{
-                text: 'myself',
-                value: '_myself_'
-            }];
-            const names = new Set();
-            for (const target of runtime.targets) {
-                if (target.isStage || target.isOriginal === false) continue;
-                const name = target.getName();
-                if (!names.has(name)) {
-                    names.add(name);
-                    items.push({
-                        text: name,
-                        value: name
-                    });
-                }
-            }
-            return items;
-        }
-
-        getTextResolutionTargetMenuItems() {
-            return [{ text: 'global', value: '_global_' }, ...this.getSpriteMenuItems()];
-        }
-
-        getTextResolution(args, util) {
-            const targetName = Scratch.Cast.toString(args.TARGET);
-            if (targetName === '_global_') return globalTextResolution;
-            const target = targetName === '_myself_' ? util.target : runtime.getSpriteTargetByName(targetName);
-            if (!target) return '';
-            const state = getState(target);
-            return state.renderResolution === 'global' ? globalTextResolution : state.renderResolution;
-        }
-
-        getMaskCostumeMenuItems() {
-            const items = [];
-            const seen = new Set();
-            for (const target of runtime.targets) {
-                if (target.isOriginal === false) continue;
-                const targetName = target.isStage ? 'Stage' : target.getName();
-                const costumes = target.getCostumes ? target.getCostumes() : [];
-                for (const costume of costumes) {
-                    const value = targetName + ': ' + costume.name;
-                    if (seen.has(value)) continue;
-                    seen.add(value);
-                    items.push({
-                        text: value,
-                        value
-                    });
-                }
-            }
-            if (!items.length) {
-                items.push({
-                    text: '(no costumes found)',
-                    value: ''
-                });
-            }
-            return items;
-        }
-
-        getImageCostumeMenuItems() {
-            return this.getMaskCostumeMenuItems().map(item => {
-                if (!item.value) return item;
-                const separator = item.value.indexOf(': ');
-                return { text: item.value, value: item.value.slice(0, separator) + ':' + item.value.slice(separator + 2) };
-            });
-        }
-
-        setImageEntry(args) {
-            const name = Scratch.Cast.toString(args.NAME).trim();
-            const reference = Scratch.Cast.toString(args.COSTUME).trim();
-            const parts = imageReferenceParts(reference);
-            if (!name || /[{}]/.test(name) || !parts || !findCostumeByRef(parts.targetName, parts.costumeName)) return;
-            if (!Object.prototype.hasOwnProperty.call(globalImageDictionary, name) && Object.keys(globalImageDictionary).length >= 6400) return;
-            const canonicalReference = parts.targetName + ':' + parts.costumeName;
-            globalImageDictionary[name] = canonicalReference;
-            const image = requestImageCharacter(canonicalReference);
-            if (!image.canvas) return;
-            for (const target of runtime.targets || []) {
-                const state = target.getCustomState(stateKey);
-                if (state && state.visible) { state.shapeKey = null; state.layout = null; schedulePaint(target, state); }
-            }
-        }
-
-        removeImageEntry(args) {
-            const name = Scratch.Cast.toString(args.NAME).trim();
-            if (!Object.prototype.hasOwnProperty.call(globalImageDictionary, name)) return;
-            delete globalImageDictionary[name];
-            globalImageSizes.delete(name);
-            imageCharacterTokens.clear();
-            for (const target of runtime.targets || []) {
-                const state = target.getCustomState(stateKey);
-                if (state && state.visible) { state.shapeKey = null; state.layout = null; schedulePaint(target, state); }
-            }
-        }
-
-        setImageEntrySize(args) {
-            const name = Scratch.Cast.toString(args.NAME).trim();
-            if (!Object.prototype.hasOwnProperty.call(globalImageDictionary, name)) return;
-            const percent = clampImagePercent(Scratch.Cast.toNumber(args.SIZE));
-            if (globalImageSizes.get(name) === percent) return;
-            globalImageSizes.set(name, percent);
-            refreshImageTexts();
-        }
-
-        setDefaultImageSize(args) {
-            const percent = clampImagePercent(Scratch.Cast.toNumber(args.SIZE));
-            if (globalDefaultImageSize === percent) return;
-            globalDefaultImageSize = percent;
-            refreshImageTexts();
-        }
-
-        setImageSmoothing(args) {
-            const smoothing = Scratch.Cast.toString(args.ENABLED).toLowerCase() === 'on';
-            if (globalImageSmoothing === smoothing) return;
-            globalImageSmoothing = smoothing;
-            refreshImageCharacterCache();
-        }
-
-        imageMarkup(args) {
-            const name = Scratch.Cast.toString(args.NAME).trim();
-            if (!name || /[{}]/.test(name)) return '';
-            const size = parseImageSizeInput(args.SIZE);
-            return size === null ? `{${name}}` : `{${name}=${size}}`;
-        }
-
-        exportImageDictionary() {
-            return JSON.stringify({
-                version: 1,
-                images: Object.assign({}, globalImageDictionary),
-                sizes: Object.fromEntries(globalImageSizes),
-                defaultSize: globalDefaultImageSize,
-                imageSmoothing: globalImageSmoothing
-            });
-        }
-
-        applyImageDictionary(args) {
-            let input = args.JSON;
-            if (typeof input === 'string') {
-                try { input = JSON.parse(input); } catch (e) { return; }
-            }
-            if (!input || typeof input !== 'object' || Array.isArray(input) || !input.images || typeof input.images !== 'object' || Array.isArray(input.images)) return;
-            globalImageSmoothing = typeof input.imageSmoothing === 'boolean' ? input.imageSmoothing : true;
-            const next = {};
-            for (const name of Object.keys(input.images)) {
-                const parts = typeof input.images[name] === 'string' ? imageReferenceParts(input.images[name]) : null;
-                if (!name || /[{}]/.test(name) || !parts || !findCostumeByRef(parts.targetName, parts.costumeName)) continue;
-                next[name] = parts.targetName + ':' + parts.costumeName;
-                if (Object.keys(next).length >= 6400) break;
-            }
-            globalImageDictionary = next;
-            globalImageSizes.clear();
-            if (input.sizes && typeof input.sizes === 'object' && !Array.isArray(input.sizes)) {
-                for (const name of Object.keys(input.sizes)) {
-                    if (!Object.prototype.hasOwnProperty.call(next, name)) continue;
-                    if (typeof input.sizes[name] === 'number' && !Number.isNaN(input.sizes[name])) {
-                        globalImageSizes.set(name, clampImagePercent(input.sizes[name]));
-                    }
-                }
-            }
-            if (typeof input.defaultSize === 'number' && !Number.isNaN(input.defaultSize)) {
-                globalDefaultImageSize = clampImagePercent(input.defaultSize);
-            }
-            imageCharacterTokens.clear();
-            imageTokenRegistry.clear();
-            imageCharacterCache.clear();
-            for (const target of runtime.targets || []) {
-                const state = target.getCustomState(stateKey);
-                if (state && state.visible) { state.shapeKey = null; state.layout = null; schedulePaint(target, state); }
-            }
-        }
-
-        exportSettings(args, util) {
-            return exportTextSettings(getState(util.target));
-        }
-
-        applyExportSettings(args, util) {
-            let settings = args.SETTINGS;
-            if (typeof settings === 'string') {
-                try {
-                    settings = JSON.parse(settings);
-                } catch (e) {
-                    return;
-                }
-            }
-            if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return;
-            const sprite = Scratch.Cast.toString(args.SPRITE);
-            const target = sprite === '_myself_' ?
-                util.target :
-                runtime.getSpriteTargetByName(sprite);
-            if (!target || !applyTextSettings(getState(target), settings)) return;
-            schedulePaint(target, getState(target));
-        }
-
-        setAlign(args, util) {
-            const state = getState(util.target);
-            const align = Scratch.Cast.toString(args.ALIGN).toLowerCase();
-            if (align !== 'left' && align !== 'center' && align !== 'right' && align !== 'justify') return;
-            if (state.align === align) return;
-            state.align = align;
-            schedulePaint(util.target, state);
-        }
-
-        setSmoothing(args, util) {
-            const state = getState(util.target);
-            const smoothing = Scratch.Cast.toString(args.ENABLED).toLowerCase() === 'on';
-            if (state.smoothing === smoothing) return;
-            state.smoothing = smoothing;
-            schedulePaint(util.target, state);
-        }
-
-        setGlobalTextResolution(args, util) {
-            const resolution = Scratch.Cast.toString(args.RESOLUTION).toLowerCase();
-            if (!renderResolutionModes.includes(resolution) || globalTextResolution === resolution) return;
-            globalTextResolution = resolution;
-            for (const target of runtime.targets || []) {
-                const state = target.getCustomState(stateKey);
-                if (state && state.visible && (!state.renderResolution || state.renderResolution === 'global')) schedulePaint(target, state);
-            }
-        }
-
-        setTextResolutionForSprite(args, util) {
-            const sprite = Scratch.Cast.toString(args.SPRITE);
-            const target = sprite === '_myself_' ? util.target : runtime.getSpriteTargetByName(sprite);
-            if (!target) return;
-            const resolution = Scratch.Cast.toString(args.RESOLUTION).toLowerCase();
-            if (!['global', ...renderResolutionModes].includes(resolution)) return;
-            const state = getState(target);
-            if (state.renderResolution === resolution) return;
-            state.renderResolution = resolution;
-            schedulePaint(target, state);
-        }
-
-        setMasksToStageCoordinates(args, util) {
-            const state = getState(util.target);
-            const enabled = Scratch.Cast.toString(args.ENABLED).toLowerCase() === 'on';
-            if (state.mapMasksToStageCoordinates === enabled) return;
-            state.mapMasksToStageCoordinates = enabled;
-            schedulePaint(util.target, state);
-        }
-
-        setSmoothingForThisSprite(args, util) {
-            const sprite = Scratch.Cast.toString(args.SPRITE);
-            const target = sprite === '_myself_' ?
-                util.target :
-                runtime.getSpriteTargetByName(sprite);
-            if (!target) return;
-            const state = getState(target);
-            const smoothing = Scratch.Cast.toString(args.ENABLED).toLowerCase() === 'on';
-            if (state.smoothing === smoothing) return;
-            state.smoothing = smoothing;
-            schedulePaint(target, state);
-        }
-
-        setOffscreenCulling(args, util) {
-            const state = getState(util.target);
-            const enabled = Scratch.Cast.toString(args.ENABLED).toLowerCase() === 'on';
-            if (state.cullOffscreen === enabled) return;
-            state.cullOffscreen = enabled;
-            state.cullRegion = null;
-            if (enabled) ensurePreDrawHook();
-            schedulePaint(util.target, state);
-        }
-
-        setEmojiMode(args, util) {
-            const state = getState(util.target);
-            const mode = Scratch.Cast.toString(args.MODE).toLowerCase() === 'native' ? 2 : 1;
-            if (state.emojiMode === mode) return;
-            state.emojiMode = mode;
-            schedulePaint(util.target, state);
-        }
-
-        setGrowDownwardOnly(args, util) {
-            const state = getState(util.target);
-            const growDownwardOnly = Scratch.Cast.toString(args.ENABLED).toLowerCase() === 'on';
-            if (state.growDownwardOnly === growDownwardOnly) return;
-            state.growDownwardOnly = growDownwardOnly;
-            schedulePaint(util.target, state);
-        }
-
-        setTypingSpeed(args, util) {
-            const state = getState(util.target);
-            const group = Scratch.Cast.toString(args.GROUP);
-            if (!_hasOwn.call(state.typingSpeeds, group)) return;
-            state.typingSpeeds[group] = Math.max(0, Scratch.Cast.toNumber(args.SECONDS));
-        }
-
-        setAllTypingSpeeds(args, util) {
-            const state = getState(util.target);
-            const seconds = Math.max(0, Scratch.Cast.toNumber(args.SECONDS));
-            for (const group in state.typingSpeeds) {
-                if (_hasOwn.call(state.typingSpeeds, group)) {
-                    state.typingSpeeds[group] = seconds;
-                }
-            }
-        }
-
-        setCustomTypingSpeed(args, util) {
-            const state = getState(util.target);
-            const delay = Math.max(0, Scratch.Cast.toNumber(args.SECONDS));
-            for (const char of splitGraphemes(Scratch.Cast.toString(args.CHARS))) {
-                state.customTypingSpeeds[char] = delay;
-            }
-        }
-
-        setMaxWidth(args, util) {
-            const state = getState(util.target);
-            const width = Scratch.Cast.toNumber(args.WIDTH);
-            if (state.maxWidth === width) return;
-            state.maxWidth = width;
-            schedulePaint(util.target, state);
-        }
-
-        setMaxHeight(args, util) {
-            const state = getState(util.target);
-            const height = Scratch.Cast.toNumber(args.HEIGHT);
-            if (state.maxHeight === height) return;
-            state.maxHeight = height;
-            schedulePaint(util.target, state);
-        }
-
-        setMaxDimensions(args, util) {
-            const state = getState(util.target);
-            const width = Scratch.Cast.toNumber(args.WIDTH);
-            const height = Scratch.Cast.toNumber(args.HEIGHT);
-            if (state.maxWidth === width && state.maxHeight === height) return;
-            state.maxWidth = width;
-            state.maxHeight = height;
-            schedulePaint(util.target, state);
-        }
-
-        clearMaxDimensions(args, util) {
-            const state = getState(util.target);
-            if (state.maxWidth == null && state.maxHeight == null) return;
-            state.maxWidth = null;
-            state.maxHeight = null;
-            schedulePaint(util.target, state);
-        }
-
-        setLetterSpacing(args, util) {
-            const state = getState(util.target);
-            const letterSpacing = Scratch.Cast.toNumber(args.SPACE);
-            if (state.letterSpacing === letterSpacing) return;
-            state.letterSpacing = letterSpacing;
-            schedulePaint(util.target, state);
-        }
-
-        setLineHeight(args, util) {
-            const state = getState(util.target);
-            const lineHeight = Math.max(0, Scratch.Cast.toNumber(args.HEIGHT));
-            if (state.lineSpacing === lineHeight) return;
-            state.lineSpacing = lineHeight;
-            schedulePaint(util.target, state);
-        }
-
-        setListingPadding(args, util) {
-            const state = getState(util.target);
-            const enabled = Scratch.Cast.toString(args.ENABLED).toLowerCase() === 'on';
-            if (state.listingPadding === enabled) return;
-            state.listingPadding = enabled;
-            state.shapeKey = null;
-            state.layoutKey = null;
-            state.layout = null;
-            schedulePaint(util.target, state);
-        }
-
-        setTextShadowEnabled(args, util) {
-            const state = getState(util.target);
-            state.textShadow.enabled = Scratch.Cast.toString(args.ENABLED).toLowerCase() === 'on';
-            schedulePaint(util.target, state);
-        }
-
-        setTextShadowColor(args, util) {
-            const state = getState(util.target);
-            const color = Scratch.Cast.toString(args.COLOR);
-            if (state.textShadow.color === color) return;
-            state.textShadow.color = color;
-            schedulePaint(util.target, state);
-        }
-
-        setTextShadowOpacity(args, util) {
-            const state = getState(util.target);
-            state.textShadow.opacity = clampPercent(Scratch.Cast.toNumber(args.PCT));
-            schedulePaint(util.target, state);
-        }
-
-        setTextShadowBlur(args, util) {
-            const state = getState(util.target);
-            state.textShadow.blur = Math.max(0, Scratch.Cast.toNumber(args.BLUR));
-            schedulePaint(util.target, state);
-        }
-
-        setTextShadowOffset(args, util) {
-            const state = getState(util.target);
-            state.textShadow.offsetX = Scratch.Cast.toNumber(args.X);
-            state.textShadow.offsetY = Scratch.Cast.toNumber(args.Y);
-            schedulePaint(util.target, state);
-        }
-
-        setTextBackgroundEnabled(args, util) {
-            const state = getState(util.target);
-            state.textBackground.enabled = Scratch.Cast.toString(args.ENABLED).toLowerCase() === 'on';
-            schedulePaint(util.target, state);
-        }
-
-        setTextBackgroundColor(args, util) {
-            const state = getState(util.target);
-            const color = Scratch.Cast.toString(args.COLOR);
-            if (state.textBackground.color === color) return;
-            state.textBackground.color = color;
-            schedulePaint(util.target, state);
-        }
-
-        setTextBackgroundOpacity(args, util) {
-            const state = getState(util.target);
-            state.textBackground.opacity = clampPercent(Scratch.Cast.toNumber(args.PCT));
-            schedulePaint(util.target, state);
-        }
-
-        setTextBackgroundRadius(args, util) {
-            const state = getState(util.target);
-            state.textBackground.radius = Math.max(0, Scratch.Cast.toNumber(args.RADIUS));
-            schedulePaint(util.target, state);
-        }
-
-        setTextBackgroundPadding(args, util) {
-            const state = getState(util.target);
-            state.textBackground.padding = Math.max(0, Scratch.Cast.toNumber(args.PADDING));
-            schedulePaint(util.target, state);
-        }
-
-        setTextBorderEnabled(args, util) {
-            const state = getState(util.target);
-            state.textBorder.enabled = Scratch.Cast.toString(args.ENABLED).toLowerCase() === 'on';
-            schedulePaint(util.target, state);
-        }
-
-        setTextBorderColor(args, util) {
-            const state = getState(util.target);
-            const color = Scratch.Cast.toString(args.COLOR);
-            if (state.textBorder.color === color) return;
-            state.textBorder.color = color;
-            schedulePaint(util.target, state);
-        }
-
-        setTextBorderOpacity(args, util) {
-            const state = getState(util.target);
-            state.textBorder.opacity = clampPercent(Scratch.Cast.toNumber(args.PCT));
-            schedulePaint(util.target, state);
-        }
-
-        setTextBorderSize(args, util) {
-            const state = getState(util.target);
-            state.textBorder.size = Math.max(0, Scratch.Cast.toNumber(args.SIZE));
-            schedulePaint(util.target, state);
-        }
-
-        setBackgroundBorder(args, util) {
-            const state = getState(util.target);
-            const color = Scratch.Cast.toString(args.COLOR);
-            const size = Math.max(0, Scratch.Cast.toNumber(args.SIZE));
-            state.textBackgroundBorder.color = color;
-            state.textBackgroundBorder.size = size;
-            schedulePaint(util.target, state);
-        }
-
-        setBackgroundBorderColor(args, util) {
-            const state = getState(util.target);
-            state.textBackgroundBorder.color = Scratch.Cast.toString(args.COLOR);
-            schedulePaint(util.target, state);
-        }
-
-        setBackgroundBorderSize(args, util) {
-            const state = getState(util.target);
-            state.textBackgroundBorder.size = Math.max(0, Scratch.Cast.toNumber(args.SIZE));
-            schedulePaint(util.target, state);
-        }
-
-        setBackgroundBorderRoundness(args, util) {
-            const state = getState(util.target);
-            state.textBackgroundBorder.roundness = clampPercent(Scratch.Cast.toNumber(args.ROUNDNESS));
-            schedulePaint(util.target, state);
-        }
-
-        repeatForTag(args, util) {
-            const frame = util.stackFrame;
-            const rootFrame = util.thread.stackFrames[0];
-            let loop = frame.irisTagLoop;
-
-            if (!loop) {
-                const tag = Scratch.Cast.toString(args.TAG).toLowerCase();
-                loop = {
-                    indices: taggedCharacterIndices(util.target, tag),
-                    position: 0
-                };
-                frame.irisTagLoop = loop;
-                rootFrame.irisTagCharacterNumber = 0;
-            }
-
-            if (loop.position >= loop.indices.length) return;
-            rootFrame.irisTagCharacterNumber = loop.indices[loop.position] + 1;
-            loop.position++;
-            util.startBranch(1, true);
-        }
-
-        repeatForEachChar(args, util) {
-            const frame = util.stackFrame;
-            const rootFrame = util.thread.stackFrames[0];
-            let loop = frame.irisEachCharLoop;
-
-            if (!loop) {
-                const state = getState(util.target);
-                loop = {
-                    count: stripMarkup(state.rawText).length,
-                    position: 0
-                };
-                frame.irisEachCharLoop = loop;
-                rootFrame.irisTagCharacterNumber = 0;
-            }
-
-            if (loop.position >= loop.count) return;
-            rootFrame.irisTagCharacterNumber = loop.position + 1;
-            loop.position++;
-            util.startBranch(1, true);
-        }
-
-        repeatForCharInLine(args, util) {
-            const frame = util.stackFrame;
-            const rootFrame = util.thread.stackFrames[0];
-            let loop = frame.irisCharInLineLoop;
-
-            if (!loop) {
-                loop = {
-                    entries: charLineIndices(util.target),
-                    position: 0
-                };
-                frame.irisCharInLineLoop = loop;
-                rootFrame.irisTagCharacterNumber = 0;
-                rootFrame.irisLineNumber = 0;
-            }
-
-            if (loop.position >= loop.entries.length) return;
-            const entry = loop.entries[loop.position];
-            rootFrame.irisTagCharacterNumber = entry.charIndex + 1;
-            rootFrame.irisLineNumber = entry.line;
-            loop.position++;
-            util.startBranch(1, true);
-        }
-
-        currentLineIndex(args, util) {
-            const rootFrame = util.thread && util.thread.stackFrames[0];
-            return (rootFrame && rootFrame.irisLineNumber !== undefined) ? rootFrame.irisLineNumber : 0;
-        }
-
-        repeatForEachWord(args, util) {
-            const frame = util.stackFrame;
-            const rootFrame = util.thread.stackFrames[0];
-            let loop = frame.irisEachWordLoop;
-
-            if (!loop) {
-                loop = {
-                    words: wordSpans(util.target),
-                    position: 0
-                };
-                frame.irisEachWordLoop = loop;
-                rootFrame.irisWordNumber = 0;
-                rootFrame.irisWordValue = '';
-                rootFrame.irisTagCharacterNumber = 0;
-            }
-
-            if (loop.position >= loop.words.length) return;
-            const word = loop.words[loop.position];
-            rootFrame.irisWordNumber = loop.position + 1;
-            rootFrame.irisWordValue = word.text;
-            rootFrame.irisTagCharacterNumber = word.charIndex;
-            loop.position++;
-            util.startBranch(1, true);
-        }
-
-        currentWordIndex(args, util) {
-            const rootFrame = util.thread && util.thread.stackFrames[0];
-            return (rootFrame && rootFrame.irisWordNumber !== undefined) ? rootFrame.irisWordNumber : 0;
-        }
-
-        currentWordValue(args, util) {
-            const rootFrame = util.thread && util.thread.stackFrames[0];
-            return (rootFrame && rootFrame.irisWordValue !== undefined) ? rootFrame.irisWordValue : '';
-        }
-
-        currentCharValue(args, util) {
-            const cur = (util.thread && util.thread._irisChar) || util.target._irisTypingChar;
-            return cur ? cur.char : '';
-        }
-
-        currentCharIndex(args, util) {
-            const rootFrame = util.thread && util.thread.stackFrames[0];
-            if (rootFrame && rootFrame.irisTagCharacterNumber !== undefined) {
-                return rootFrame.irisTagCharacterNumber;
-            }
-            const cur = (util.thread && util.thread._irisChar) || util.target._irisTypingChar;
-            return cur ? cur.index + 1 : 0;
-        }
-
-        setResetCharTransformsOnText(args, util) {
-            const state = getState(util.target);
-            state.resetCharTransformsOnText = Scratch.Cast.toString(args.ENABLED).toLowerCase() === 'on';
-        }
-
-        setCharPos(args, util) {
-            const state = getState(util.target);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            const x = Scratch.Cast.toNumber(args.X);
-            const y = Scratch.Cast.toNumber(args.Y);
-            const exists = !!state.charOverrides[idx];
-            const o = getCharOverride(state, idx);
-            if (exists && o.x === x && o.y === y) return;
-            o.x = x;
-            o.y = y;
-            state.charTransformsVersion++;
-            schedulePaint(util.target, state);
-        }
-
-        changeCharPos(args, util) {
-            const state = getState(util.target);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            const x = Scratch.Cast.toNumber(args.X);
-            const y = Scratch.Cast.toNumber(args.Y);
-            const exists = !!state.charOverrides[idx];
-            const o = getCharOverride(state, idx);
-            if (exists && x === 0 && y === 0) return;
-            o.x += x;
-            o.y += y;
-            state.charTransformsVersion++;
-            schedulePaint(util.target, state);
-        }
-
-        setCharAxisPos(args, util) {
-            const state = getState(util.target);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            const axis = Scratch.Cast.toString(args.AXIS) === 'y' ? 'y' : 'x';
-            const value = Scratch.Cast.toNumber(args.VALUE);
-            const exists = !!state.charOverrides[idx];
-            const o = getCharOverride(state, idx);
-            if (exists && o[axis] === value) return;
-            o[axis] = value;
-            state.charTransformsVersion++;
-            schedulePaint(util.target, state);
-        }
-
-        setCharRotation(args, util) {
-            const state = getState(util.target);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            const rotation = Scratch.Cast.toNumber(args.DEG);
-            const exists = !!state.charOverrides[idx];
-            const o = getCharOverride(state, idx);
-            if (exists && o.rotation === rotation) return;
-            o.rotation = rotation;
-            state.charTransformsVersion++;
-            schedulePaint(util.target, state);
-        }
-
-        changeCharRotation(args, util) {
-            const state = getState(util.target);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            const rotation = Scratch.Cast.toNumber(args.DEG);
-            const exists = !!state.charOverrides[idx];
-            const o = getCharOverride(state, idx);
-            if (exists && rotation === 0) return;
-            o.rotation += rotation;
-            state.charTransformsVersion++;
-            schedulePaint(util.target, state);
-        }
-
-        setCharOpacity(args, util) {
-            const state = getState(util.target);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            const opacity = clampPercentToUnit(Scratch.Cast.toNumber(args.PCT));
-            const exists = !!state.charOverrides[idx];
-            const o = getCharOverride(state, idx);
-            if (exists && o.opacity === opacity) return;
-            o.opacity = opacity;
-            state.charTransformsVersion++;
-            schedulePaint(util.target, state);
-        }
-
-        setCharColor(args, util) {
-            const state = getState(util.target);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            const color = Scratch.Cast.toString(args.COLOR);
-            const exists = !!state.charOverrides[idx];
-            const o = getCharOverride(state, idx);
-            if (exists && o.color === color) return;
-            o.color = color;
-            state.charTransformsVersion++;
-            schedulePaint(util.target, state);
-        }
-
-        clearCharColor(args, util) {
-            const state = getState(util.target);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            const o = state.charOverrides[idx];
-            if (!o || o.color === null) return;
-            o.color = null;
-            state.charTransformsVersion++;
-            schedulePaint(util.target, state);
-        }
-
-        setCharEffect(args, util) {
-            const state = getState(util.target);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            const name = normalizeEffectName(args.EFFECT);
-            if (!name) return;
-            const amount = Scratch.Cast.toNumber(args.VALUE);
-            if (!Number.isFinite(amount)) return;
-            const effects = state.charEffects || (state.charEffects = {});
-            const current = effects[idx];
-            if (current && _hasOwn.call(current, name) && current[name] === amount) return;
-            const next = Object.assign({}, current);
-            next[name] = amount;
-            effects[idx] = next;
-            state.charTransformsVersion++;
-            schedulePaint(util.target, state);
-        }
-
-        setCharScale(args, util) {
-            const state = getState(util.target);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            const scale = Math.max(0, Scratch.Cast.toNumber(args.PCT)) / 100;
-            const exists = !!state.charOverrides[idx];
-            const o = getCharOverride(state, idx);
-            if (exists && o.scale === scale) return;
-            o.scale = scale;
-            state.charTransformsVersion++;
-            schedulePaint(util.target, state);
-        }
-
-        animateChar(args, util) {
-            const target = util.target;
-            const state = getState(target);
-
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            const property = Scratch.Cast.toString(args.PROPERTY).toLowerCase();
-            const validProps = ['x', 'y', 'rotation', 'opacity', 'scale'];
-            if (!validProps.includes(property)) return;
-            let targetValue = Scratch.Cast.toNumber(args.VALUE);
-            if (property === 'opacity') targetValue = clampPercentToUnit(targetValue);
-            if (property === 'scale') targetValue = Math.max(0, targetValue) / 100;
-            const duration = Math.max(0, Scratch.Cast.toNumber(args.SECS));
-            const easingName = Scratch.Cast.toString(args.EASING).toLowerCase();
-            const easing = Object.prototype.hasOwnProperty.call(EasingMethods, easingName) ? easingName : 'linear';
-            const direction = Scratch.Cast.toString(args.DIRECTION).toLowerCase();
-            const o = getCharOverride(state, idx);
-
-            const key = target.id + '\u0001' + idx + '\u0001' + property;
-            if (duration <= 0) {
-                deleteCharAnimation(target.id, key);
-                o[property] = targetValue;
-                state.charTransformsVersion++;
-                schedulePaint(target, state);
-                startCharAnimationFinishedHat(target);
-                return;
-            }
-
-            const token = charAnimTokenSeq++;
-            addCharAnimation(target.id, key, {
-                target,
-                state,
-                index: idx,
-                property,
-                easing,
-                direction,
-                from: o[property] == null ? (property === 'scale' || property === 'opacity' ? 1 : 0) : o[property],
-                to: targetValue,
-                startTime: nowMs(),
-                duration: duration * 1000,
-                token
-            });
-            ensureAnimationTicker();
-        }
-
-        animateCharNew(args, util) {
-            const target = util.target;
-            const state = getState(target);
-            const frame = util.stackFrame;
-
-            if (frame.irisAnimKey === undefined) {
-                const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-                const property = Scratch.Cast.toString(args.PROPERTY).toLowerCase();
-                const validProps = ['x', 'y', 'rotation', 'opacity', 'scale'];
-                if (!validProps.includes(property)) {
-                    frame.irisAnimKey = null;
-                    return;
-                }
-                let targetValue = Scratch.Cast.toNumber(args.VALUE);
-                if (property === 'opacity') targetValue = clampPercentToUnit(targetValue);
-                if (property === 'scale') targetValue = Math.max(0, targetValue) / 100;
-                const duration = Math.max(0, Scratch.Cast.toNumber(args.SECS));
-                const easingName = Scratch.Cast.toString(args.EASING).toLowerCase();
-                const easing = Object.prototype.hasOwnProperty.call(EasingMethods, easingName) ? easingName : 'linear';
-                const direction = Scratch.Cast.toString(args.DIRECTION).toLowerCase();
-                const shouldWait = Scratch.Cast.toString(args.WAIT).toLowerCase() !== "don't wait";
-                const o = getCharOverride(state, idx);
-
-                const key = target.id + '\u0001' + idx + '\u0001' + property;
-                if (duration <= 0) {
-                    deleteCharAnimation(target.id, key);
-                    o[property] = targetValue;
-                    state.charTransformsVersion++;
-                    schedulePaint(target, state);
-                    startCharAnimationFinishedHat(target);
-                    frame.irisAnimKey = null;
-                    return;
-                }
-
-                const token = charAnimTokenSeq++;
-                addCharAnimation(target.id, key, {
-                    target,
-                    state,
-                    index: idx,
-                    property,
-                    easing,
-                    direction,
-                    from: o[property] == null ? (property === 'scale' || property === 'opacity' ? 1 : 0) : o[property],
-                    to: targetValue,
-                    startTime: nowMs(),
-                    duration: duration * 1000,
-                    token
-                });
-                ensureAnimationTicker();
-
-                if (!shouldWait) {
-                    frame.irisAnimKey = null;
-                    return;
-                }
-
-                frame.irisAnimKey = key;
-                frame.irisAnimToken = token;
-            }
-
-            if (frame.irisAnimKey === null) return;
-
-            const current = charAnimations.get(frame.irisAnimKey);
-            if (current && current.token === frame.irisAnimToken) {
-                util.yieldTick();
-                return;
-            }
-        }
-
-        stopCharAnimations(args, util) {
-            const target = util.target;
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            clearCharAnimationsForTargetIndex(target.id, idx);
-        }
-
-        resetCharTransform(args, util) {
-            const state = getState(util.target);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            this.stopCharAnimations(args, util);
-            const hasEffects = !!state.charEffects && !!state.charEffects[idx];
-            const styleOverride = state.charStyleOverrides[idx];
-            const hasDimensions = !!styleOverride && (styleOverride.dimensionOffsetX !== undefined || styleOverride.dimensionOffsetY !== undefined);
-            if (state.charOverrides[idx] || hasEffects || hasDimensions) {
-                delete state.charOverrides[idx];
-                if (hasEffects) delete state.charEffects[idx];
-                if (hasDimensions) {
-                    delete styleOverride.dimensionOffsetX;
-                    delete styleOverride.dimensionOffsetY;
-                    if (!Object.keys(styleOverride).length) delete state.charStyleOverrides[idx];
-                    state.charStyleOverridesVersion++;
-                    state.shapeKey = null;
-                    state.layout = null;
-                    state.paintFingerprint = null;
-                }
-                state.charOverridesVersion++;
-                state.charTransformsVersion++;
-                schedulePaint(util.target, state);
-            }
-        }
-
-        resetAllCharTransforms(args, util) {
-            const state = getState(util.target);
-            const target = util.target;
-            clearCharAnimationsForTarget(target.id);
-            const hasEffects = !!state.charEffects && Object.keys(state.charEffects).length > 0;
-            const hasDimensionOverrides = Object.keys(state.charStyleOverrides || {}).some(index => {
-                const override = state.charStyleOverrides[index];
-                return override && (override.dimensionOffsetX !== undefined || override.dimensionOffsetY !== undefined);
-            });
-            if (Object.keys(state.charOverrides).length || hasEffects || hasDimensionOverrides) {
-                state.charOverrides = {};
-                state.charEffects = {};
-                for (const index in state.charStyleOverrides) {
-                    const override = state.charStyleOverrides[index];
-                    if (!override) continue;
-                    delete override.dimensionOffsetX;
-                    delete override.dimensionOffsetY;
-                    if (!Object.keys(override).length) delete state.charStyleOverrides[index];
-                }
-                state.charOverridesVersion++;
-                state.charTransformsVersion++;
-                state.charStyleOverridesVersion++;
-                state.shapeKey = null;
-                state.layout = null;
-                state.paintFingerprint = null;
-                schedulePaint(util.target, state);
-            }
-        }
-
-        getCharacterStyle(args, util) {
-            const state = getState(util.target);
-            flushRenderIfDirty(util.target);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            const box = state.charBoxes[idx];
-            return box && box.style ? JSON.stringify(box.style) : '';
-        }
-
-        setCharacterStyle(args, util) {
-            const state = getState(util.target);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            flushRenderIfDirty(util.target);
-            const box = state.charBoxes[idx];
-            if (!box || !box.style) return;
-
-            let input;
-            try {
-                input = JSON.parse(Scratch.Cast.toString(args.STYLE));
-            } catch (e) {
-                return;
-            }
-            const style = characterStyleFromJSON(input, box.style);
-            if (!style) return;
-            state.charStyleOverrides[idx] = style;
-            state.charStyleOverridesVersion++;
-            state.shapeKey = null;
-            state.layout = null;
-            state.paintFingerprint = null;
-            schedulePaint(util.target, state);
-        }
-
-        resetCharacterStyle(args, util) {
-            const state = getState(util.target);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            if (!state.charStyleOverrides[idx]) return;
-            delete state.charStyleOverrides[idx];
-            state.charStyleOverridesVersion++;
-            state.shapeKey = null;
-            state.layout = null;
-            state.paintFingerprint = null;
-            schedulePaint(util.target, state);
-        }
-
-        setCharacterMask(args, util) {
-            const state = getState(util.target);
-            const {
-                start,
-                end
-            } = indexRange(Scratch.Cast.toNumber(args.START), Scratch.Cast.toNumber(args.END));
-            const ref = Scratch.Cast.toString(args.COSTUME);
-            const sepIndex = ref.indexOf(': ');
-            if (sepIndex === -1) return;
-            const targetName = ref.slice(0, sepIndex);
-            const costumeName = ref.slice(sepIndex + 2);
-            if (!targetName || !costumeName) return;
-
-            getMaskTexture(targetName, costumeName);
-
-            let paintNeeded = false;
-            for (let idx = start; idx <= end; idx++) {
-                const existing = state.charMasks[idx];
-                if (existing && existing.targetName === targetName && existing.costumeName === costumeName) {
-                    paintNeeded = true;
-                    continue;
-                }
-                setCharMaskForIndex(state, idx, {
-                    targetName,
-                    costumeName,
-                    coverage: existing ? existing.coverage : 100,
-                    opacity: existing ? existing.opacity : 100,
-                    blur: existing ? existing.blur : 2,
-                    x: existing ? existing.x : 0,
-                    y: existing ? existing.y : 0,
-                    zoom: existing ? existing.zoom : 100,
-                    rotation: existing ? existing.rotation : 0,
-                    direction: existing ? existing.direction : wipeDirectionBottomUp,
-                    seamless: existing ? existing.seamless : true
-                });
-                paintNeeded = true;
-            }
-            if (paintNeeded) schedulePaint(util.target, state);
-        }
-
-        setCharacterMaskCoverage(args, util) {
-            const state = getState(util.target);
-            const {
-                start,
-                end
-            } = indexRange(Scratch.Cast.toNumber(args.START), Scratch.Cast.toNumber(args.END));
-            const coverage = Scratch.Cast.toNumber(args.COVERAGE);
-            let changed = false;
-            for (let idx = start; idx <= end; idx++) {
-                const existing = state.charMasks[idx];
-                if (!existing) continue;
-                if (existing.coverage === coverage) continue;
-                existing.coverage = coverage;
-                changed = true;
-            }
-            if (changed) {
-                state.charMasksVersion++;
-                schedulePaint(util.target, state);
-            }
-        }
-
-        setCharacterMaskOpacity(args, util) {
-            const state = getState(util.target);
-            const {
-                start,
-                end
-            } = indexRange(Scratch.Cast.toNumber(args.START), Scratch.Cast.toNumber(args.END));
-            const opacity = Scratch.Cast.toNumber(args.OPACITY);
-            let changed = false;
-            for (let idx = start; idx <= end; idx++) {
-                const existing = state.charMasks[idx];
-                if (!existing) continue;
-                if (existing.opacity === opacity) continue;
-                existing.opacity = opacity;
-                changed = true;
-            }
-            if (changed) {
-                state.charMasksVersion++;
-                schedulePaint(util.target, state);
-            }
-        }
-
-        setCharacterMaskBlur(args, util) {
-            const state = getState(util.target);
-            const {
-                start,
-                end
-            } = indexRange(Scratch.Cast.toNumber(args.START), Scratch.Cast.toNumber(args.END));
-            const blur = Scratch.Cast.toNumber(args.BLUR);
-            let changed = false;
-            for (let idx = start; idx <= end; idx++) {
-                const existing = state.charMasks[idx];
-                if (!existing) continue;
-                if (existing.blur === blur) continue;
-                existing.blur = blur;
-                changed = true;
-            }
-            if (changed) {
-                state.charMasksVersion++;
-                schedulePaint(util.target, state);
-            }
-        }
-
-        setCharacterMaskPosition(args, util) {
-            const state = getState(util.target);
-            const {
-                start,
-                end
-            } = indexRange(Scratch.Cast.toNumber(args.START), Scratch.Cast.toNumber(args.END));
-            const x = Scratch.Cast.toNumber(args.X);
-            const y = Scratch.Cast.toNumber(args.Y);
-            let changed = false;
-            let geometryChanged = false;
-            for (let idx = start; idx <= end; idx++) {
-                const existing = state.charMasks[idx];
-                if (!existing) continue;
-                if (existing.x === x && existing.y === y) continue;
-                geometryChanged = true;
-                existing.x = x;
-                existing.y = y;
-                changed = true;
-            }
-            if (changed) {
-                state.charMasksVersion++;
-                if (geometryChanged) state.charMaskGeometryVersion++;
-                schedulePaint(util.target, state);
-            }
-        }
-
-        changeCharacterMaskPosition(args, util) {
-            const state = getState(util.target);
-            const {
-                start,
-                end
-            } = indexRange(Scratch.Cast.toNumber(args.START), Scratch.Cast.toNumber(args.END));
-            const dx = Scratch.Cast.toNumber(args.X);
-            const dy = Scratch.Cast.toNumber(args.Y);
-            let changed = false;
-            if (dx !== 0 || dy !== 0) {
-                for (let idx = start; idx <= end; idx++) {
-                    const existing = state.charMasks[idx];
-                    if (!existing) continue;
-                    existing.x = (existing.x || 0) + dx;
-                    existing.y = (existing.y || 0) + dy;
-                    changed = true;
-                }
-            }
-            if (changed) {
-                state.charMasksVersion++;
-                schedulePaint(util.target, state);
-            }
-        }
-
-        setCharacterMaskZoom(args, util) {
-            const state = getState(util.target);
-            const {
-                start,
-                end
-            } = indexRange(Scratch.Cast.toNumber(args.START), Scratch.Cast.toNumber(args.END));
-            const zoom = Scratch.Cast.toNumber(args.ZOOM);
-            let changed = false;
-            for (let idx = start; idx <= end; idx++) {
-                const existing = state.charMasks[idx];
-                if (!existing) continue;
-                if (existing.zoom === zoom) continue;
-                existing.zoom = zoom;
-                changed = true;
-            }
-            if (changed) {
-                state.charMasksVersion++;
-                schedulePaint(util.target, state);
-            }
-        }
-
-        setCharacterMaskRotation(args, util) {
-            const state = getState(util.target);
-            const {
-                start,
-                end
-            } = indexRange(Scratch.Cast.toNumber(args.START), Scratch.Cast.toNumber(args.END));
-            const rotation = Scratch.Cast.toNumber(args.ROTATION);
-            let changed = false;
-            for (let idx = start; idx <= end; idx++) {
-                const existing = state.charMasks[idx];
-                if (!existing) continue;
-                if (existing.rotation === rotation) continue;
-                existing.rotation = rotation;
-                changed = true;
-            }
-            if (changed) {
-                state.charMasksVersion++;
-                schedulePaint(util.target, state);
-            }
-        }
-
-        setCharacterMaskDirection(args, util) {
-            const state = getState(util.target);
-            const {
-                start,
-                end
-            } = indexRange(Scratch.Cast.toNumber(args.START), Scratch.Cast.toNumber(args.END));
-            const direction = Scratch.Cast.toString(args.DIRECTION) || wipeDirectionBottomUp;
-            let changed = false;
-            for (let idx = start; idx <= end; idx++) {
-                const existing = state.charMasks[idx];
-                if (!existing) continue;
-                if (existing.direction === direction) continue;
-                existing.direction = direction;
-                changed = true;
-            }
-            if (changed) {
-                state.charMasksVersion++;
-                state.charMaskGeometryVersion++;
-                schedulePaint(util.target, state);
-            }
-        }
-
-        setCharacterMaskSeamless(args, util) {
-            const state = getState(util.target);
-            const {
-                start,
-                end
-            } = indexRange(Scratch.Cast.toNumber(args.START), Scratch.Cast.toNumber(args.END));
-            const seamless = Scratch.Cast.toString(args.SEAMLESS).toLowerCase() === 'on';
-            let changed = false;
-            for (let idx = start; idx <= end; idx++) {
-                const existing = state.charMasks[idx];
-                if (!existing || existing.seamless === seamless) continue;
-                existing.seamless = seamless;
-                changed = true;
-            }
-            if (changed) {
-                state.charMasksVersion++;
-                state.charMaskGeometryVersion++;
-                schedulePaint(util.target, state);
-            }
-        }
-
-        setCharacterMaskTiling(args, util) {
-            const state = getState(util.target);
-            const tiling = Scratch.Cast.toString(args.TILING).trim().toLowerCase();
-            if (!Object.prototype.hasOwnProperty.call(maskTilingModes, tiling)) return;
-            if (state.maskTiling === tiling) return;
-            state.maskTiling = tiling;
-            state.charMasksVersion++;
-            schedulePaint(util.target, state);
-        }
-
-        clearCharacterMask(args, util) {
-            const state = getState(util.target);
-            const {
-                start,
-                end
-            } = indexRange(Scratch.Cast.toNumber(args.START), Scratch.Cast.toNumber(args.END));
-            let changed = false;
-            for (let idx = start; idx <= end; idx++) {
-                if (clearCharMaskForIndex(state, idx)) changed = true;
-            }
-            if (changed) schedulePaint(util.target, state);
-        }
-
-        clearAllCharacterMasks(args, util) {
-            const state = getState(util.target);
-            if (!Object.keys(state.charMasks).length) return;
-            state.charMasks = {};
-            state.charMasksVersion++;
-            state.charMaskGeometryVersion++;
-            schedulePaint(util.target, state);
-        }
-
-        characterHasMask(args, util) {
-            const state = getState(util.target);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            return !!state.charMasks[idx];
-        }
-
-        getCharX(args, util) {
-            const state = getState(util.target);
-            flushRenderIfDirty(util.target);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            const box = state.charBoxes[idx];
-            return box ? box.x : 0;
-        }
-
-        getCharY(args, util) {
-            const state = getState(util.target);
-            flushRenderIfDirty(util.target);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            const box = state.charBoxes[idx];
-            return box ? box.y : 0;
-        }
-
-        getCharAt(args, util) {
-            const state = getState(util.target);
-            const plain = stripMarkup(state.rawText);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            return plain[idx] || '';
-        }
-
-        getCharDimension(args, util) {
-            const state = getState(util.target);
-            flushRenderIfDirty(util.target);
-            const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
-            const box = state.charBoxes[idx];
-            if (!box) return 0;
-            const dimension = Scratch.Cast.toString(args.DIMENSION).toLowerCase();
-            return dimension === 'height' ? box.height : box.width;
-        }
-
-        setCharacterDimensions(args, util) {
-            this.changeCharacterDimensions({ INDEX: args.INDEX, X: args.X, Y: args.Y, MODE: 'set' }, util);
-        }
-
-        changeCharacterDimensions(args, util) {
-            const state = getState(util.target);
-            const idx = Math.floor(Scratch.Cast.toNumber(args.INDEX)) - 1;
-            if (idx < 0) return;
-            const x = Scratch.Cast.toNumber(args.X);
-            const y = Scratch.Cast.toNumber(args.Y);
-            const old = state.charStyleOverrides[idx] || {};
-            const next = Object.assign({}, old);
-            next.dimensionOffsetX = args.MODE === 'set' ? x : (next.dimensionOffsetX || 0) + x;
-            next.dimensionOffsetY = args.MODE === 'set' ? y : (next.dimensionOffsetY || 0) + y;
-            state.charStyleOverrides[idx] = next;
-            state.charStyleOverridesVersion++;
-            state.shapeKey = null;
-            state.layout = null;
-            state.paintFingerprint = null;
-            schedulePaint(util.target, state);
-        }
-
-        getCharCount(args, util) {
-            const state = getState(util.target);
-            return stripMarkup(state.rawText).length;
-        }
-
-        getPlainText(args, util) {
-            const state = getState(util.target);
-            return stripMarkup(state.rawText);
-        }
-
-        getFinalText(args, util) {
-            const state = getState(util.target);
-            return state.finalText;
-        }
-
-        getExactTextWidth(args, util) {
-            const target = util && util.target ? util.target : runtime.getEditingTarget && runtime.getEditingTarget();
-            if (!target) return 0;
-            flushRenderIfDirty(target);
-            return getExactTextDimensionsForTarget(target).width;
-        }
-
-        getExactTextHeight(args, util) {
-            const target = util && util.target ? util.target : runtime.getEditingTarget && runtime.getEditingTarget();
-            if (!target) return 0;
-            flushRenderIfDirty(target);
-            return getExactTextDimensionsForTarget(target).height;
-        }
-
-        colorMarkup(args) {
-            const text = Scratch.Cast.toString(args.TEXT);
-            const color = Scratch.Cast.toString(args.COLOR);
-            return `[color=${color}]${text}[/color]`;
-        }
-
-        gradientMarkup(args) {
-            const text = Scratch.Cast.toString(args.TEXT);
-            const colors = Scratch.Cast.toString(args.COLORS)
-                .split(',')
-                .map(c => c.trim())
-                .filter(c => c.length > 0);
-            if (colors.length < 2) return text;
-            const angle = Scratch.Cast.toNumber(args.ANGLE);
-            const type = normalizeGradientType(args.TYPE);
-            return `[gradient=${colors.join(',')}|${angle}|${type}]${text}[/gradient]`;
-        }
-
-        shadowMarkup(args) {
-            const text = Scratch.Cast.toString(args.TEXT);
-            const color = Scratch.Cast.toString(args.COLOR);
-            const opacity = clampPercent(Scratch.Cast.toNumber(args.OPACITY));
-            const blur = Math.max(0, Scratch.Cast.toNumber(args.BLUR));
-            const offsetX = Scratch.Cast.toNumber(args.OFFSET_X);
-            const offsetY = Scratch.Cast.toNumber(args.OFFSET_Y);
-            return `[shadow=${color}|${opacity}|${blur}|${offsetX}|${offsetY}]${text}[/shadow]`;
-        }
-
-        borderMarkup(args) {
-            const text = Scratch.Cast.toString(args.TEXT);
-            const color = Scratch.Cast.toString(args.COLOR);
-            const opacity = clampPercent(Scratch.Cast.toNumber(args.OPACITY));
-            const size = Math.max(0, Scratch.Cast.toNumber(args.SIZE));
-            return `[border=${color}|${opacity}|${size}]${text}[/border]`;
-        }
-
-        dimensionsMarkup(args) {
-            const text = Scratch.Cast.toString(args.TEXT);
-            const width = Scratch.Cast.toNumber(args.X);
-            const height = Scratch.Cast.toNumber(args.Y);
-            return `[dimensions=${width};${height}]${text}[/dimensions]`;
-        }
-
-        arrangeMarkup(args) {
-            const text = Scratch.Cast.toString(args.TEXT);
-            const code = Scratch.Cast.toString(args.CODE);
-            return `[arrange=${code}]${text}[/arrange]`;
-        }
-
-        arrangementCodePreset(args) {
-            const shape = Scratch.Cast.toString(args.SHAPE).toLowerCase();
-            const size = Scratch.Cast.toNumber(args.SIZE);
-            const angle = 'i*2*pi/max(n,1)';
-            const cosAngle = `cos(${angle})`;
-            const sinAngle = `sin(${angle})`;
-            if (shape === 'square') {
-                return `squareX(${size},i,n)|squareY(${size},i,n)`;
-            }
-            if (shape === 'line') {
-                return `${size}*(2*i-max(n-1,0))/max(n-1,1)|0`;
-            }
-            if (shape === 'wave') {
-                return `${size}*(2*i-max(n-1,0))/max(n-1,1)|sin(i*2*pi/max(n-1,1))*${size}`;
-            }
-            if (shape === 'spiral') {
-                const spiralAngle = 'i*2*pi/max(n-1,1)';
-                return `${size}*i/max(n-1,1)*cos(${spiralAngle})|${size}*i/max(n-1,1)*sin(${spiralAngle})`;
-            }
-            return `${size}*${cosAngle}|${size}*${sinAngle}`;
-        }
-
-        styleMarkup(args) {
-            const text = Scratch.Cast.toString(args.TEXT);
-            const map = {
-                bold: 'b',
-                italic: 'i',
-                underline: 'u',
-                strikethrough: 's'
-            };
-            const tag = map[args.STYLE] || 'b';
-            return `[${tag}]${text}[/${tag}]`;
-        }
-
-        sizeMarkup(args) {
-            const text = Scratch.Cast.toString(args.TEXT);
-            const size = Scratch.Cast.toNumber(args.SIZE);
-            return `[size=${size}]${text}[/size]`;
-        }
-
-        blurMarkup(args) {
-            const text = Scratch.Cast.toString(args.TEXT);
-            const intensity = Math.min(100, Math.max(0, Scratch.Cast.toNumber(args.INTENSITY)));
-            return `[blur=${intensity}]${text}[/blur]`;
-        }
-
-        effectMarkup(args) {
-            const text = Scratch.Cast.toString(args.TEXT);
-            const name = normalizeEffectName(args.EFFECT);
-            const amount = Scratch.Cast.toNumber(args.VALUE);
-            if (!name || !Number.isFinite(amount) || amount === 0) return text;
-            return `[effect=${name}|${amount}]${text}[/effect]`;
-        }
-
-        layerMarkup(args) {
-            const text = Scratch.Cast.toString(args.TEXT);
-            const layer = parseLayerValue(Scratch.Cast.toNumber(args.LAYER), 0);
-            return `[layer=${layer}]${text}[/layer]`;
-        }
-
-        perspectiveMarkup(args) {
-            const text = Scratch.Cast.toString(args.TEXT);
-            const x = Scratch.Cast.toNumber(args.X);
-            const y = Scratch.Cast.toNumber(args.Y);
-            const rotation = Scratch.Cast.toNumber(args.ROTATION);
-            const scale = Scratch.Cast.toNumber(args.SCALE);
-            return `[perspective=${x}|${y}|${rotation}|${scale}]${text}[/perspective]`;
-        }
-
-        fontMarkup(args) {
-            const text = Scratch.Cast.toString(args.TEXT);
-            const requested = Scratch.Cast.toString(args.FONT);
-            const font = requested === randomId ? randomFontOtherThan(randomId) : requested;
-            return `[font=${font}]${text}[/font]`;
-        }
-
-        tagMarkup(args) {
-            const text = Scratch.Cast.toString(args.TEXT);
-            const tag = Scratch.Cast.toString(args.TAG).toLowerCase().replace(/[^a-z0-9_-]/g, '');
-            if (!tag) return text;
-            return `[${tag}]${text}[/${tag}]`;
-        }
-
-        waitMarkup(args) {
-            const seconds = Math.max(0, Scratch.Cast.toNumber(args.SECONDS));
-            return `[wait=${seconds}]`;
-        }
+    getCharY(args, util) {
+      const state = getState(util.target);
+      flushRenderIfDirty(util.target);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      const box = state.charBoxes[idx];
+      return box ? box.y : 0;
     }
 
-    Scratch.extensions.register(new IrisText());
+    getCharAt(args, util) {
+      const state = getState(util.target);
+      const plain = stripMarkup(state.rawText);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      return plain[idx] || "";
+    }
+
+    getCharDimension(args, util) {
+      const state = getState(util.target);
+      flushRenderIfDirty(util.target);
+      const idx = Scratch.Cast.toNumber(args.INDEX) - 1;
+      const box = state.charBoxes[idx];
+      if (!box) return 0;
+      const dimension = Scratch.Cast.toString(args.DIMENSION).toLowerCase();
+      return dimension === "height" ? box.height : box.width;
+    }
+
+    setCharacterDimensions(args, util) {
+      this.changeCharacterDimensions(
+        { INDEX: args.INDEX, X: args.X, Y: args.Y, MODE: "set" },
+        util
+      );
+    }
+
+    changeCharacterDimensions(args, util) {
+      const state = getState(util.target);
+      const idx = Math.floor(Scratch.Cast.toNumber(args.INDEX)) - 1;
+      if (idx < 0) return;
+      const x = Scratch.Cast.toNumber(args.X);
+      const y = Scratch.Cast.toNumber(args.Y);
+      const old = state.charStyleOverrides[idx] || {};
+      const next = Object.assign({}, old);
+      next.dimensionOffsetX =
+        args.MODE === "set" ? x : (next.dimensionOffsetX || 0) + x;
+      next.dimensionOffsetY =
+        args.MODE === "set" ? y : (next.dimensionOffsetY || 0) + y;
+      state.charStyleOverrides[idx] = next;
+      state.charStyleOverridesVersion++;
+      state.shapeKey = null;
+      state.layout = null;
+      state.paintFingerprint = null;
+      schedulePaint(util.target, state);
+    }
+
+    getCharCount(args, util) {
+      const state = getState(util.target);
+      return stripMarkup(state.rawText).length;
+    }
+
+    getPlainText(args, util) {
+      const state = getState(util.target);
+      return stripMarkup(state.rawText);
+    }
+
+    getFinalText(args, util) {
+      const state = getState(util.target);
+      return state.finalText;
+    }
+
+    getTotalText(args, util) {
+      const state = getState(util.target);
+      return state.totalRawText;
+    }
+
+    getExactTextWidth(args, util) {
+      const target =
+        util && util.target
+          ? util.target
+          : runtime.getEditingTarget && runtime.getEditingTarget();
+      if (!target) return 0;
+      flushRenderIfDirty(target);
+      return getExactTextDimensionsForTarget(target).width;
+    }
+
+    getExactTextHeight(args, util) {
+      const target =
+        util && util.target
+          ? util.target
+          : runtime.getEditingTarget && runtime.getEditingTarget();
+      if (!target) return 0;
+      flushRenderIfDirty(target);
+      return getExactTextDimensionsForTarget(target).height;
+    }
+
+    colorMarkup(args) {
+      const text = Scratch.Cast.toString(args.TEXT);
+      const color = Scratch.Cast.toString(args.COLOR);
+      return `[color=${color}]${text}[/color]`;
+    }
+
+    gradientMarkup(args) {
+      const text = Scratch.Cast.toString(args.TEXT);
+      const colors = Scratch.Cast.toString(args.COLORS)
+        .split(",")
+        .map((c) => c.trim())
+        .filter((c) => c.length > 0);
+      if (colors.length < 2) return text;
+      const angle = Scratch.Cast.toNumber(args.ANGLE);
+      const type = normalizeGradientType(args.TYPE);
+      return `[gradient=${colors.join(",")}|${angle}|${type}]${text}[/gradient]`;
+    }
+
+    shadowMarkup(args) {
+      const text = Scratch.Cast.toString(args.TEXT);
+      const color = Scratch.Cast.toString(args.COLOR);
+      const opacity = clampPercent(Scratch.Cast.toNumber(args.OPACITY));
+      const blur = Math.max(0, Scratch.Cast.toNumber(args.BLUR));
+      const offsetX = Scratch.Cast.toNumber(args.OFFSET_X);
+      const offsetY = Scratch.Cast.toNumber(args.OFFSET_Y);
+      return `[shadow=${color}|${opacity}|${blur}|${offsetX}|${offsetY}]${text}[/shadow]`;
+    }
+
+    borderMarkup(args) {
+      const text = Scratch.Cast.toString(args.TEXT);
+      const color = Scratch.Cast.toString(args.COLOR);
+      const opacity = clampPercent(Scratch.Cast.toNumber(args.OPACITY));
+      const size = Math.max(0, Scratch.Cast.toNumber(args.SIZE));
+      return `[border=${color}|${opacity}|${size}]${text}[/border]`;
+    }
+
+    dimensionsMarkup(args) {
+      const text = Scratch.Cast.toString(args.TEXT);
+      const width = Scratch.Cast.toNumber(args.X);
+      const height = Scratch.Cast.toNumber(args.Y);
+      return `[dimensions=${width};${height}]${text}[/dimensions]`;
+    }
+
+    arrangeMarkup(args) {
+      const text = Scratch.Cast.toString(args.TEXT);
+      const code = Scratch.Cast.toString(args.CODE);
+      return `[arrange=${code}]${text}[/arrange]`;
+    }
+
+    arrangementCodePreset(args) {
+      const shape = Scratch.Cast.toString(args.SHAPE).toLowerCase();
+      const size = Scratch.Cast.toNumber(args.SIZE);
+      const angle = "i*2*pi/max(n,1)";
+      const cosAngle = `cos(${angle})`;
+      const sinAngle = `sin(${angle})`;
+      if (shape === "square") {
+        return `squareX(${size},i,n)|squareY(${size},i,n)`;
+      }
+      if (shape === "line") {
+        return `${size}*(2*i-max(n-1,0))/max(n-1,1)|0`;
+      }
+      if (shape === "wave") {
+        return `${size}*(2*i-max(n-1,0))/max(n-1,1)|sin(i*2*pi/max(n-1,1))*${size}`;
+      }
+      if (shape === "spiral") {
+        const spiralAngle = "i*2*pi/max(n-1,1)";
+        return `${size}*i/max(n-1,1)*cos(${spiralAngle})|${size}*i/max(n-1,1)*sin(${spiralAngle})`;
+      }
+      return `${size}*${cosAngle}|${size}*${sinAngle}`;
+    }
+
+    styleMarkup(args) {
+      const text = Scratch.Cast.toString(args.TEXT);
+      const map = {
+        bold: "b",
+        italic: "i",
+        underline: "u",
+        strikethrough: "s",
+      };
+      const tag = map[args.STYLE] || "b";
+      return `[${tag}]${text}[/${tag}]`;
+    }
+
+    sizeMarkup(args) {
+      const text = Scratch.Cast.toString(args.TEXT);
+      const size = Scratch.Cast.toNumber(args.SIZE);
+      return `[size=${size}]${text}[/size]`;
+    }
+
+    blurMarkup(args) {
+      const text = Scratch.Cast.toString(args.TEXT);
+      const intensity = Math.min(
+        100,
+        Math.max(0, Scratch.Cast.toNumber(args.INTENSITY))
+      );
+      return `[blur=${intensity}]${text}[/blur]`;
+    }
+
+    effectMarkup(args) {
+      const text = Scratch.Cast.toString(args.TEXT);
+      const name = normalizeEffectName(args.EFFECT);
+      const amount = Scratch.Cast.toNumber(args.VALUE);
+      if (!name || !Number.isFinite(amount) || amount === 0) return text;
+      return `[effect=${name}|${amount}]${text}[/effect]`;
+    }
+
+    layerMarkup(args) {
+      const text = Scratch.Cast.toString(args.TEXT);
+      const layer = parseLayerValue(Scratch.Cast.toNumber(args.LAYER), 0);
+      return `[layer=${layer}]${text}[/layer]`;
+    }
+
+    perspectiveMarkup(args) {
+      const text = Scratch.Cast.toString(args.TEXT);
+      const x = Scratch.Cast.toNumber(args.X);
+      const y = Scratch.Cast.toNumber(args.Y);
+      const rotation = Scratch.Cast.toNumber(args.ROTATION);
+      const scale = Scratch.Cast.toNumber(args.SCALE);
+      return `[perspective=${x}|${y}|${rotation}|${scale}]${text}[/perspective]`;
+    }
+
+    fontMarkup(args) {
+      const text = Scratch.Cast.toString(args.TEXT);
+      const requested = Scratch.Cast.toString(args.FONT);
+      const font =
+        requested === randomId ? randomFontOtherThan(randomId) : requested;
+      return `[font=${font}]${text}[/font]`;
+    }
+
+    tagMarkup(args) {
+      const text = Scratch.Cast.toString(args.TEXT);
+      const tag = Scratch.Cast.toString(args.TAG)
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, "");
+      if (!tag) return text;
+      return `[${tag}]${text}[/${tag}]`;
+    }
+
+    tagDataMarkup(args) {
+      const text = Scratch.Cast.toString(args.TEXT);
+      const tag = Scratch.Cast.toString(args.TAG)
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, "");
+      if (!tag) return text;
+      const data = Scratch.Cast.toString(args.DATA);
+      if (!data) return `[${tag}]${text}[/${tag}]`;
+      return `[${tag}=${data}]${text}[/${tag}]`;
+    }
+
+    waitMarkup(args) {
+      const seconds = Math.max(0, Scratch.Cast.toNumber(args.SECONDS));
+      return `[wait=${seconds}]`;
+    }
+
+    minLineFontSizeMarkup(args) {
+      const size = Math.max(0, Scratch.Cast.toNumber(args.SIZE));
+      return `[minlinefontsize=${size}]`;
+    }
+  }
+
+  Scratch.extensions.register(new IrisText());
 })(Scratch);

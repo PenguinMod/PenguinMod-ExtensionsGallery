@@ -734,8 +734,13 @@
       getClicked1({NAME, INTERACTION}) {
         if(NAME !== '') { return detect(NAME, INTERACTION) }
       }
-      getClicked2({NAME, INTERACTION}) {
-        if (NAME !== '') { return detect(NAME, INTERACTION) }
+      getClicked2({INTERACTION}) {
+        switch(INTERACTION) {
+          case "clicked": return Object.keys(buttons.get("clickedButtons"))
+          case "entered": return Object.keys(buttons.get("hoveredButtons"))
+          case "held": return Object.keys(buttons.get("heldButtons"))
+          default: return ""
+        }
       }
 
       getClicked3({NAME, INTERACTION}) {

@@ -744,7 +744,7 @@
         const hovered = buttons.get("hoveredButtons")
         const held = buttons.get("heldButtons")
         switch(INTERACTION) {
-          case "clicked": return Object.keys().some(key => clicked[key]); break
+          case "clicked": return Object.keys(clicked).some(key => clicked[key]); break
           case "entered": return Object.keys(hovered).some(key => hovered[key]); break
           case "held": return Object.keys(held).some(key => held[key]); break
           default: return ""

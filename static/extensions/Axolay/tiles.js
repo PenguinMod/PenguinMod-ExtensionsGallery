@@ -453,6 +453,10 @@
                 }
               }
             },
+
+            //my vscode does not let me comment out the entire code block for some reason (it's likely evil)
+
+
             //{ wip, coming soon possibly
             //  blockType: Scratch.BlockType.LABEL,
             //  text: 'Search'
@@ -654,25 +658,6 @@
           buttons.get("heldButtons")[ID] = true
         })
 
-        options.addEventListener('click' , () => {
-          const list = document.createElement('div')
-          list.className = 'axoList'
-
-          for(let i = 0; i < menu.length; i++) {
-            const item = document.createElement('div')
-            item.textContent = menu[i]
-            item.className = 'axoItem'
-            
-            list.appendChild(item)
-          }
-          list.style.left = mouse.x-400+'px'
-          list.style.top = mouse.y-200+'px'
-
-          // list.style.left = ((mouse.x - max.ox) / max.w) + 'px';
-          // list.style.top  = ((mouse.y - max.oy) / max.h) + 'px';
-          console.log(mouse.x+mouse.y)
-        Scratch.renderer.addOverlay(list, "scale")
-        })
         document.getElementById('axoWindow').appendChild(card)
       }
 

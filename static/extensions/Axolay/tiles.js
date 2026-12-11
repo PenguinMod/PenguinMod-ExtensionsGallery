@@ -774,11 +774,11 @@
       }
       addLine({ID, TEXT, CSS}) {
         const card = document.getElementById(`axoCard${ID}`)
+        if(card) return;
         const el = document.createElement('span')
         el.textContent = TEXT
         el.style = CSS
-        if(card) { card.appendChild(el) }
-        
+        card.appendChild(el)
       }
       property({PROPERTY, VALUE}) {
         switch (PROPERTY) {

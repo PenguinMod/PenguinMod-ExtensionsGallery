@@ -744,7 +744,7 @@
         const hovered = buttons.get("hoveredButtons")
         const held = buttons.get("heldButtons")
         switch(INTERACTION) {
-          case "clicked": return Object.keys().some(key => clicked[key]); break
+          case "clicked": return Object.keys(clicked).some(key => clicked[key]); break
           case "entered": return Object.keys(hovered).some(key => hovered[key]); break
           case "held": return Object.keys(held).some(key => held[key]); break
           default: return ""
@@ -774,11 +774,11 @@
       }
       addLine({ID, TEXT, CSS}) {
         const card = document.getElementById(`axoCard${ID}`)
+        if(card) return;
         const el = document.createElement('span')
         el.textContent = TEXT
         el.style = CSS
-        if(card) { card.appendChild(el) }
-        
+        card.appendChild(el)
       }
       property({PROPERTY, VALUE}) {
         switch (PROPERTY) {

@@ -1045,19 +1045,25 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
     circularRightShiftBitz(args) {
       let computeValue = args.NUM;
+      const amt = ((args.AMOUNT % 32) + 32) % 32;
       return binaryStupidity(
-        (computeValue >> args.AMOUNT) |
+        (computeValue >>> amt) |
           (computeValue <<
-            (fullLength ? 32 : binaryReformat(computeValue) - args.AMOUNT)),
+            (fullLength
+              ? 32 - amt
+              : binaryReformat(computeValue).length - amt)),
       );
     }
 
     circularLeftShiftBitz(args) {
       let computeValue = args.NUM;
+      const amt = ((args.AMOUNT % 32) + 32) % 32;
       return binaryStupidity(
-        (computeValue << args.AMOUNT) |
-          (computeValue >>
-            (fullLength ? 32 : binaryReformat(computeValue) - args.AMOUNT)),
+        (computeValue << amt) |
+          (computeValue >>>
+            (fullLength
+              ? 32 - amt
+              : binaryReformat(computeValue).length - amt)),
       );
     }
 

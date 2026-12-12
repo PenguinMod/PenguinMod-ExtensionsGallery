@@ -22,14 +22,14 @@
     const toSplit = (v) =>
         v instanceof SplitComplex ? v : new SplitComplex(Scratch.Cast.toNumber(v), 0);
 
-    const SHAPE = Scratch.BlockShape.LEAF;
+    const SHAPE = Scratch.BlockShape.BUMPED;
 
     const complexOut = {
         blockType: Scratch.BlockType.REPORTER,
         blockShape: SHAPE,
         forceOutputType: "SplitComplex",
     };
-    const complexArg = { shape: BUMPED, check: "SplitComplex" };
+    const complexArg = { shape: SHAPE, check: "SplitComplex" };
 
     Scratch.vm.runtime.registerSerializer(
         "skidhiSplitComplex",

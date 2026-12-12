@@ -8,7 +8,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 **/
 
-// Bitwise+ Extension v1.5.2
+// Bitwise+ Extension v1.6.1
 
 (function (Scratch) {
   "use strict";
@@ -252,7 +252,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         },
         {
           opcode: "getIndexOfString",
-          text: "get index [NUM] of [STR]",
+          text: "character [NUM] from right of [STR]",
           blockType: Scratch.BlockType.REPORTER,
           disableMonitor: true,
           arguments: {
@@ -266,44 +266,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           },
         },
         {
-          opcode: "hexaNum",
-          text: "Ox[NUM]",
-          switchText: "Ox",
-          blockType: Scratch.BlockType.REPORTER,
-          disableMonitor: true,
-          arguments: {
-            NUM: {
-              type: Scratch.ArgumentType.STRING,
-              defaultValue: "0",
-            },
-          },
-          switches: ["bitNum", "octNum"],
-        },
-        {
-          opcode: "bitNum",
-          text: "Ob[NUM]",
-          switchText: "Ob",
-          blockType: Scratch.BlockType.REPORTER,
-          disableMonitor: true,
-          arguments: {
-            NUM: {
-              type: Scratch.ArgumentType.NUMBER,
-            },
-          },
-          switches: ["hexaNum", "octNum"],
-        },
-        {
-          opcode: "octNum",
-          text: "Oo[NUM]",
-          switchText: "Oo",
-          blockType: Scratch.BlockType.REPORTER,
-          disableMonitor: true,
-          arguments: {
-            NUM: {
-              type: Scratch.ArgumentType.NUMBER,
-            },
-          },
-          switches: ["hexaNum", "bitNum"],
+          text: "Floats and Bytes",
+          type: Scratch.BlockType.LABEL,
         },
         {
           opcode: "convertSingleToBases",
@@ -403,6 +367,11 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             text: "Open Documentation",
             blockType: Scratch.BlockType.BUTTON,
           },
+          "---",
+          {
+            text: "Base Conversion",
+            blockType: Scratch.BlockType.LABEL,
+          },
           {
             opcode: "isNumActuallyBase",
             text: "is [NUM] [BASE]?",
@@ -440,9 +409,25 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
               },
             },
           },
+          {
+            opcode: "someBaseToDec",
+            text: "[BASE] [NUM]",
+            blockType: Scratch.BlockType.REPORTER,
+            disableMonitor: true,
+            arguments: {
+              NUM: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "4d2",
+              },
+              BASE: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "BASES_NO_DEC",
+              },
+            },
+          },
           "---",
           {
-            text: "Bitwise Manipulation",
+            text: "Bitshifts",
             blockType: Scratch.BlockType.LABEL,
           },
           {
@@ -516,8 +501,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           },
           {
             opcode: "circularRightShiftBitz",
-            text: "[NUM] ↻ [AMOUNT]",
-            switchText: "↻",
+            text: "rotate [NUM] right by [AMOUNT]",
+            switchText: "rotate right",
             blockType: Scratch.BlockType.REPORTER,
             disableMonitor: true,
             arguments: {
@@ -539,8 +524,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           },
           {
             opcode: "circularLeftShiftBitz",
-            text: "[NUM] ↺ [AMOUNT]",
-            switchText: "↺",
+            text: "rotate [NUM] left by [AMOUNT]",
+            switchText: "rotate left",
             blockType: Scratch.BlockType.REPORTER,
             disableMonitor: true,
             arguments: {
@@ -562,13 +547,13 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           },
           "---",
           {
-            text: "Bitwise Operators",
+            text: "Bitwise Logic",
             blockType: Scratch.BlockType.LABEL,
           },
           {
             opcode: "bitwiseAndOperator",
-            text: "[NUM] & [NUM2] | and",
-            switchText: "& and",
+            text: "[NUM] & [NUM2]",
+            switchText: "&",
             blockType: Scratch.BlockType.REPORTER,
             disableMonitor: true,
             arguments: {
@@ -590,8 +575,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           },
           {
             opcode: "bitwiseOrOperator",
-            text: "[NUM] | [NUM2] | or",
-            switchText: "| or",
+            text: "[NUM] | [NUM2]",
+            switchText: "|",
             blockType: Scratch.BlockType.REPORTER,
             disableMonitor: true,
             arguments: {
@@ -613,8 +598,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           },
           {
             opcode: "bitwiseXorOperator",
-            text: "[NUM] ^ [NUM2] | xor",
-            switchText: "^ xor",
+            text: "[NUM] ^ [NUM2]",
+            switchText: "^",
             blockType: Scratch.BlockType.REPORTER,
             disableMonitor: true,
             arguments: {
@@ -636,8 +621,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           },
           {
             opcode: "bitwiseNotOperator",
-            text: "~[NUM] | not",
-            switchText: "~ not",
+            text: "~[NUM]",
+            switchText: "~",
             blockType: Scratch.BlockType.REPORTER,
             disableMonitor: true,
             arguments: {
@@ -657,8 +642,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           "---",
           {
             opcode: "bitwiseNandOperator",
-            text: "~[NUM] & [NUM2] | nand",
-            switchText: "~& nand",
+            text: "~[NUM] & [NUM2]",
+            switchText: "~&",
             blockType: Scratch.BlockType.REPORTER,
             disableMonitor: true,
             arguments: {
@@ -680,8 +665,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           },
           {
             opcode: "bitwiseNorOperator",
-            text: "~[NUM] | [NUM2] | nor",
-            switchText: "~| nor",
+            text: "~[NUM] | [NUM2]",
+            switchText: "~|",
             blockType: Scratch.BlockType.REPORTER,
             disableMonitor: true,
             arguments: {
@@ -703,8 +688,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           },
           {
             opcode: "bitwiseXnorOperator",
-            text: "~[NUM] ^ [NUM2] | xnor",
-            switchText: "~^ xnor",
+            text: "~[NUM] ^ [NUM2]",
+            switchText: "~^",
             blockType: Scratch.BlockType.REPORTER,
             disableMonitor: true,
             arguments: {
@@ -970,20 +955,12 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
       return binaryStupidity(~(value1 ^ value2));
     }
 
-    hexaNum(args) {
-      return isItHexadecimal(args.NUM) ? parseInt(args.NUM, 16) : "";
-    }
-
-    bitNum(args) {
-      return isItBinary(args.NUM.toString())
-        ? parseInt(args.NUM.toString(), 2)
-        : "";
-    }
-
-    octNum(args) {
-      return isItOctal(args.NUM.toString())
-        ? parseInt(args.NUM.toString(), 8)
-        : "";
+    someBaseToDec(args) {
+      return this.convertBaseTypesBitW({
+        NUM: args.NUM,
+        FROM: args.BASE,
+        BASE: "decimal",
+      });
     }
 
     charToBit(args) {

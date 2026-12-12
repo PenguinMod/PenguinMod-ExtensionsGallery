@@ -144,12 +144,20 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
   class Extension {
     constructor() {
-      if (extraFeaturesOn)
-        if (!vm.jwArray) vm.extensionManager.loadExtensionIdSync("jwArray");
-      jwArray = vm.jwArray;
+      if (extraFeaturesOn && Scratch.vm) {
+        const refreshOnJwArray = (ext) => {
+          if ((ext && ext.id === "jwArray") || ext === "jwArray") {
+            Scratch.vm.runtime.requestToolboxExtensionsUpdate();
+          }
+        };
+        Scratch.vm.on("EXTENSION_ADDED", refreshOnJwArray);
+        Scratch.vm.on("EXTENSION_REMOVED", refreshOnJwArray);
+      }
     }
 
     getInfo() {
+      const hasJwArray = Boolean(extraFeaturesOn && vm.jwArray);
+      if (hasJwArray) jwArray = vm.jwArray;
       const extBlockArray = [
         {
           text: "Strings",
@@ -197,7 +205,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             },
           },
         },
-        ...(extraFeaturesOn
+        ...(hasJwArray
           ? [
               {
                 opcode: "stringToBitArray",
@@ -220,7 +228,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
               },
             ]
           : []),
-        ...(extraFeaturesOn
+        ...(hasJwArray
           ? [
               {
                 opcode: "bitArrayToString",

@@ -379,7 +379,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           },
           {
             opcode: "convertBaseTypesBitW",
-            text: "[NUM] from [FROM] to [BASE]",
+            text: "convert [NUM] from [FROM] to [BASE]",
             blockType: Scratch.BlockType.REPORTER,
             disableMonitor: true,
             // allowDropAnywhere: true, could potentially save on blocks in minor use cases and doesn't harm otherwise?

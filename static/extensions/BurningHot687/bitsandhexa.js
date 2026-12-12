@@ -8,7 +8,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 **/
 
-// Bitwise+ Extension v1.3.5.1
+// Bitwise+ Extension v1.5.1
 
 (function (Scratch) {
   "use strict";
@@ -77,10 +77,6 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
   function getBitAt(NUM, IDX) {
     if (IDX > 31 || IDX < 0) return "";
     let cValue = NUM;
-    if (!(isItDecimal(cValue) || isItHexadecimal(cValue))) return "";
-    if (isItHexadecimal(cValue) && /[abcdef]/i.test(cValue)) {
-      cValue = "0x" + cValue;
-    }
     if (IDX > parseInt(cValue).toString(2).length && !fullLength) return "";
     return (parseInt(cValue) >>> IDX) & 1;
   }
@@ -165,7 +161,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         },
         {
           opcode: "charToBit",
-          text: "character [NUM] of [CHAR] to [ENCODE] in [BASE]",
+          text: "character [NUM] of [CHAR] as [ENCODE] code",
           blockType: Scratch.BlockType.REPORTER,
           arguments: {
             NUM: {
@@ -180,28 +176,20 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
               type: Scratch.ArgumentType.STRING,
               menu: "ENCODING",
             },
-            BASE: {
-              type: Scratch.ArgumentType.STRING,
-              menu: "BASES",
-            },
           },
         },
         {
           opcode: "bitToChar",
-          text: "number [NUM] using [ENCODE] in [BASE] to character",
+          text: "number [NUM] using [ENCODE] to character",
           blockType: Scratch.BlockType.REPORTER,
           arguments: {
             NUM: {
-              type: Scratch.ArgumentType.STRING,
-              defaultValue: "41",
+              type: Scratch.ArgumentType.NUMBER,
+              defaultValue: 41,
             },
             ENCODE: {
               type: Scratch.ArgumentType.STRING,
               menu: "ENCODING",
-            },
-            BASE: {
-              type: Scratch.ArgumentType.STRING,
-              menu: "BASES",
             },
           },
         },
@@ -209,7 +197,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           ? [
               {
                 opcode: "stringToBitArray",
-                text: "[STR] to [ENCODE] array in [BASE]",
+                text: "[STR] to [ENCODE] array",
                 arguments: {
                   STR: {
                     type: Scratch.ArgumentType.STRING,
@@ -218,10 +206,6 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
                   ENCODE: {
                     type: Scratch.ArgumentType.STRING,
                     menu: "ENCODING",
-                  },
-                  BASE: {
-                    type: Scratch.ArgumentType.STRING,
-                    menu: "BASES",
                   },
                 },
                 ...jwArray.Block,
@@ -232,17 +216,13 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           ? [
               {
                 opcode: "bitArrayToString",
-                text: "[ENCODE] array [ARRAY] in [BASE] to string",
+                text: "[ENCODE] array [ARRAY] to string",
                 blockType: Scratch.BlockType.REPORTER,
                 arguments: {
                   ARRAY: jwArray.Argument,
                   ENCODE: {
                     type: Scratch.ArgumentType.STRING,
                     menu: "ENCODING",
-                  },
-                  BASE: {
-                    type: Scratch.ArgumentType.STRING,
-                    menu: "BASES",
                   },
                 },
               },
@@ -398,7 +378,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         },
         {
           opcode: "convertSingleToBases",
-          text: "float32 [NUM] to [BASE]",
+          text: "f32 [NUM] to [BASE]",
           blockType: Scratch.BlockType.REPORTER,
           disableMonitor: true,
           arguments: {
@@ -414,7 +394,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         },
         {
           opcode: "convertBasesToSingle",
-          text: "[NUM] in [BASE] to float32",
+          text: "[NUM] in [BASE] to f32",
           blockType: Scratch.BlockType.REPORTER,
           disableMonitor: true,
           arguments: {
@@ -430,7 +410,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         },
         {
           opcode: "convertToLittleEndian",
-          text: "reverse endianness of [NUM] in [BASE]",
+          text: "reverse endianness of [NUM]",
           tooltip:
             "This just basically reverses the byte order. Doesn't support dynamic length.",
           blockType: Scratch.BlockType.REPORTER,
@@ -439,10 +419,6 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             NUM: {
               type: Scratch.ArgumentType.STRING,
               defaultValue: "37",
-            },
-            BASE: {
-              type: Scratch.ArgumentType.STRING,
-              menu: "BASES",
             },
           },
         },
@@ -527,7 +503,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
               },
               FROM: {
                 type: Scratch.ArgumentType.STRING,
-                menu: "BASES2",
+                menu: "BASES",
               },
               BASE: {
                 type: Scratch.ArgumentType.STRING,
@@ -605,8 +581,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             disableMonitor: true,
             arguments: {
               NUM: {
-                type: Scratch.ArgumentType.STRING,
-                defaultValue: "4d2",
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1234,
               },
               AMOUNT: {
                 type: Scratch.ArgumentType.NUMBER,
@@ -628,8 +604,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             disableMonitor: true,
             arguments: {
               NUM: {
-                type: Scratch.ArgumentType.STRING,
-                defaultValue: "31",
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 31,
               },
               AMOUNT: {
                 type: Scratch.ArgumentType.NUMBER,
@@ -651,8 +627,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             disableMonitor: true,
             arguments: {
               NUM: {
-                type: Scratch.ArgumentType.STRING,
-                defaultValue: "fe5",
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 4069,
               },
               AMOUNT: {
                 type: Scratch.ArgumentType.NUMBER,
@@ -674,8 +650,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             disableMonitor: true,
             arguments: {
               NUM: {
-                type: Scratch.ArgumentType.STRING,
-                defaultValue: "fe5",
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 4096,
               },
               AMOUNT: {
                 type: Scratch.ArgumentType.NUMBER,
@@ -697,8 +673,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             disableMonitor: true,
             arguments: {
               NUM: {
-                type: Scratch.ArgumentType.STRING,
-                defaultValue: "fe5",
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 4069,
               },
               AMOUNT: {
                 type: Scratch.ArgumentType.NUMBER,
@@ -725,10 +701,10 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             disableMonitor: true,
             arguments: {
               NUM: {
-                type: Scratch.ArgumentType.STRING,
+                type: Scratch.ArgumentType.NUMBER,
               },
               NUM2: {
-                type: Scratch.ArgumentType.STRING,
+                type: Scratch.ArgumentType.NUMBER,
               },
             },
             switches: [
@@ -748,10 +724,10 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             disableMonitor: true,
             arguments: {
               NUM: {
-                type: Scratch.ArgumentType.STRING,
+                type: Scratch.ArgumentType.NUMBER,
               },
               NUM2: {
-                type: Scratch.ArgumentType.STRING,
+                type: Scratch.ArgumentType.NUMBER,
               },
             },
             switches: [
@@ -771,10 +747,10 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             disableMonitor: true,
             arguments: {
               NUM: {
-                type: Scratch.ArgumentType.STRING,
+                type: Scratch.ArgumentType.NUMBER,
               },
               NUM2: {
-                type: Scratch.ArgumentType.STRING,
+                type: Scratch.ArgumentType.NUMBER,
               },
             },
             switches: [
@@ -794,7 +770,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             disableMonitor: true,
             arguments: {
               NUM: {
-                type: Scratch.ArgumentType.STRING,
+                type: Scratch.ArgumentType.NUMBER,
               },
             },
             switches: [
@@ -815,10 +791,10 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             disableMonitor: true,
             arguments: {
               NUM: {
-                type: Scratch.ArgumentType.STRING,
+                type: Scratch.ArgumentType.NUMBER,
               },
               NUM2: {
-                type: Scratch.ArgumentType.STRING,
+                type: Scratch.ArgumentType.NUMBER,
               },
             },
             switches: [
@@ -838,10 +814,10 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             disableMonitor: true,
             arguments: {
               NUM: {
-                type: Scratch.ArgumentType.STRING,
+                type: Scratch.ArgumentType.NUMBER,
               },
               NUM2: {
-                type: Scratch.ArgumentType.STRING,
+                type: Scratch.ArgumentType.NUMBER,
               },
             },
             switches: [
@@ -861,10 +837,10 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             disableMonitor: true,
             arguments: {
               NUM: {
-                type: Scratch.ArgumentType.STRING,
+                type: Scratch.ArgumentType.NUMBER,
               },
               NUM2: {
-                type: Scratch.ArgumentType.STRING,
+                type: Scratch.ArgumentType.NUMBER,
               },
             },
             switches: [
@@ -891,10 +867,6 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           LENGTHS: {
             acceptReporters: false,
             items: ["static", "dynamic"],
-          },
-          BASES2: {
-            acceptReporters: false,
-            items: basesArray.slice(),
           },
           ENCODING: {
             acceptReporters: false,
@@ -1047,15 +1019,10 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
     signedRightShiftBitz(args) {
       let computeValue = args.NUM;
-      if (!(isItDecimal(computeValue) || isItHexadecimal(computeValue)))
-        return "";
-      if (isItHexadecimal(computeValue) && /[abcdef]/i.test(computeValue)) {
-        computeValue = "0x" + computeValue;
-      }
-
       if (fullLength) {
         return computeValue >> args.AMOUNT;
       }
+
       computeValue =
         leadingZeroez(computeValue) + (computeValue >> args.AMOUNT).toString(2);
       let signBit = computeValue[0];
@@ -1064,13 +1031,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
     leftShiftBitz(args) {
       let computeValue = args.NUM;
-      if (!(isItDecimal(computeValue) || isItHexadecimal(computeValue)))
-        return "";
-      if (isItHexadecimal(computeValue) && /[abcdef]/i.test(computeValue)) {
-        computeValue = "0x" + computeValue;
-      }
-
       if (fullLength) return computeValue << args.AMOUNT;
+
       return binaryToDecimal(
         leadingZeroez(computeValue) + (computeValue << args.AMOUNT).toString(2),
       );
@@ -1078,23 +1040,11 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
     unsignedRightShiftBitz(args) {
       let computeValue = args.NUM;
-      if (!(isItDecimal(computeValue) || isItHexadecimal(computeValue)))
-        return "";
-      if (isItHexadecimal(computeValue) && /[abcdef]/i.test(computeValue)) {
-        computeValue = "0x" + computeValue;
-      }
-
       return binaryStupidity(computeValue >>> args.AMOUNT);
     }
 
     circularRightShiftBitz(args) {
       let computeValue = args.NUM;
-      if (!(isItDecimal(computeValue) || isItHexadecimal(computeValue)))
-        return "";
-      if (isItHexadecimal(computeValue) && /[abcdef]/i.test(computeValue)) {
-        computeValue = "0x" + computeValue;
-      }
-
       return binaryStupidity(
         (computeValue >> args.AMOUNT) |
           (computeValue <<
@@ -1104,12 +1054,6 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
     circularLeftShiftBitz(args) {
       let computeValue = args.NUM;
-      if (!(isItDecimal(computeValue) || isItHexadecimal(computeValue)))
-        return "";
-      if (isItHexadecimal(computeValue) && /[abcdef]/i.test(computeValue)) {
-        computeValue = "0x" + computeValue;
-      }
-
       return binaryStupidity(
         (computeValue << args.AMOUNT) |
           (computeValue >>
@@ -1120,121 +1064,41 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     bitwiseAndOperator(args) {
       let value1 = args.NUM;
       let value2 = args.NUM2;
-      if (!(isItDecimal(value1) || isItHexadecimal(value2))) return "";
-      if (!(isItDecimal(value2) || isItHexadecimal(value2))) return "";
-      if (isItHexadecimal(value1) && /[abcdef]/i.test(value1)) {
-        value1 = "0x" + value1;
-      }
-      if (isItHexadecimal(value2) && /[abcdef]/i.test(value2)) {
-        value2 = "0x" + value2;
-      }
-      if (isNaN(parseInt(value1)) || isNaN(parseInt(value2))) {
-        return "";
-      }
-
       return binaryStupidity(value1 & value2);
     }
 
     bitwiseOrOperator(args) {
       let value1 = args.NUM;
       let value2 = args.NUM2;
-      if (!(isItDecimal(value1) || isItHexadecimal(value2))) return "";
-      if (!(isItDecimal(value2) || isItHexadecimal(value2))) return "";
-      if (isItHexadecimal(value1) && /[abcdef]/i.test(value1)) {
-        value1 = "0x" + value1;
-      }
-      if (isItHexadecimal(value2) && /[abcdef]/i.test(value2)) {
-        value2 = "0x" + value2;
-      }
-      if (isNaN(parseInt(value1)) || isNaN(parseInt(value2))) {
-        return "";
-      }
-
       return binaryStupidity(value1 | value2);
     }
 
     bitwiseXorOperator(args) {
       let value1 = args.NUM;
       let value2 = args.NUM2;
-      if (!(isItDecimal(value1) || isItHexadecimal(value2))) return "";
-      if (!(isItDecimal(value2) || isItHexadecimal(value2))) return "";
-      if (isItHexadecimal(value1) && /[abcdef]/i.test(value1)) {
-        value1 = "0x" + value1;
-      }
-      if (isItHexadecimal(value2) && /[abcdef]/i.test(value2)) {
-        value2 = "0x" + value2;
-      }
-      if (isNaN(parseInt(value1)) || isNaN(parseInt(value2))) {
-        return "";
-      }
-
       return binaryStupidity(value1 ^ value2);
     }
 
     bitwiseNotOperator(args) {
       let value1 = args.NUM;
-      if (!(isItDecimal(value1) || isItHexadecimal(value2))) return "";
-      if (isItHexadecimal(value1) && /[abcdef]/i.test(value1)) {
-        value1 = "0x" + value1;
-      }
-      if (isNaN(parseInt(value1))) {
-        return "";
-      }
-
       return binaryStupidity(~value1);
     }
 
     bitwiseNandOperator(args) {
       let value1 = args.NUM;
       let value2 = args.NUM2;
-      if (!(isItDecimal(value1) || isItHexadecimal(value2))) return "";
-      if (!(isItDecimal(value2) || isItHexadecimal(value2))) return "";
-      if (isItHexadecimal(value1) && /[abcdef]/i.test(value1)) {
-        value1 = "0x" + value1;
-      }
-      if (isItHexadecimal(value2) && /[abcdef]/i.test(value2)) {
-        value2 = "0x" + value2;
-      }
-      if (isNaN(parseInt(value1)) || isNaN(parseInt(value2))) {
-        return "";
-      }
-
       return binaryStupidity(~(value1 & value2));
     }
 
     bitwiseNorOperator(args) {
       let value1 = args.NUM;
       let value2 = args.NUM2;
-      if (!(isItDecimal(value1) || isItHexadecimal(value2))) return "";
-      if (!(isItDecimal(value2) || isItHexadecimal(value2))) return "";
-      if (isItHexadecimal(value1) && /[abcdef]/i.test(value1)) {
-        value1 = "0x" + value1;
-      }
-      if (isItHexadecimal(value2) && /[abcdef]/i.test(value2)) {
-        value2 = "0x" + value2;
-      }
-      if (isNaN(parseInt(value1)) || isNaN(parseInt(value2))) {
-        return "";
-      }
-
       return binaryStupidity(~(value1 | value2));
     }
 
     bitwiseXnorOperator(args) {
       let value1 = args.NUM;
       let value2 = args.NUM2;
-      if (!(isItDecimal(value1) || isItHexadecimal(value2))) return "";
-      if (!(isItDecimal(value2) || isItHexadecimal(value2))) return "";
-      if (isItHexadecimal(value1) && /[abcdef]/i.test(value1)) {
-        value1 = "0x" + value1;
-      }
-      if (isItHexadecimal(value2) && /[abcdef]/i.test(value2)) {
-        value2 = "0x" + value2;
-      }
-      if (isNaN(parseInt(value1)) || isNaN(parseInt(value2))) {
-        return "";
-      }
-
       return binaryStupidity(~(value1 ^ value2));
     }
 
@@ -1256,37 +1120,25 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
     charToBit(args) {
       if (args.ENCODE == "UTF-16")
-        return args.CHAR.charCodeAt(args.NUM).toString(
-          chooseBaseValue(args.BASE),
-        );
+        return args.CHAR.charCodeAt(args.NUM).toString();
       if (args.ENCODE == "Unicode")
-        return args.CHAR.codePointAt(args.NUM).toString(
-          chooseBaseValue(args.BASE),
-        );
+        return args.CHAR.codePointAt(args.NUM).toString();
     }
 
     bitToChar(args) {
       if (args.ENCODE == "UTF-16")
-        return String.fromCharCode(
-          parseInt(args.NUM, chooseBaseValue(args.BASE)),
-        );
+        return String.fromCharCode(parseInt(args.NUM));
       if (args.ENCODE == "Unicode")
-        return String.fromCodePoint(
-          parseInt(args.NUM, chooseBaseValue(args.BASE)),
-        );
+        return String.fromCodePoint(parseInt(args.NUM));
     }
 
     stringToBitArray(args) {
       let computeValue = [];
       for (let i = 0; i < args.STR.length; i++) {
         if (args.ENCODE == "UTF-16")
-          computeValue.push(
-            args.STR.charCodeAt(i).toString(chooseBaseValue(args.BASE)),
-          );
+          computeValue.push(args.STR.charCodeAt(i).toString());
         if (args.ENCODE == "Unicode")
-          computeValue.push(
-            args.STR.codePointAt(i).toString(chooseBaseValue(args.BASE)),
-          );
+          computeValue.push(args.STR.codePointAt(i).toString());
       }
       return new jwArray.Type(computeValue);
     }
@@ -1296,7 +1148,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
       if (myArray.length === 0) return "";
       let computeValue = "";
       for (let i = 0; i < myArray.length; i++) {
-        let charValue = parseInt(myArray[i], chooseBaseValue(args.BASE));
+        let charValue = parseInt(myArray[i]);
         computeValue = computeValue.concat(
           args.ENCODE === "UTF-16"
             ? String.fromCharCode(charValue)
@@ -1307,7 +1159,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     }
 
     convertToLittleEndian(args) {
-      let computeValue = parseInt(args.NUM, chooseBaseValue(args.BASE));
+      let computeValue = parseInt(args.NUM);
       computeValue = new Int32Array([computeValue]);
       computeValue.reverse();
       const myDataView = new DataView(computeValue.buffer);

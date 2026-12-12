@@ -1200,10 +1200,10 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     }
 
     convertBasesToSingle(args) {
-      let computeValue = parseInt(args.NUM, chooseBaseValue(args.BASE));
-      if (!testForFormat(computeValue, args.BASE)) {
+      if (!testForFormat(args.NUM, args.BASE)) {
         return "";
       }
+      let computeValue = parseInt(args.NUM, chooseBaseValue(args.BASE));
       if ((computeValue >>> 0).toString(2).length > 32) return "";
       let myDataView = new DataView(new ArrayBuffer(4));
       myDataView.setInt32(0, computeValue, false);

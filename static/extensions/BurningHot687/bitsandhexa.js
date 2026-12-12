@@ -74,13 +74,6 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     }
   }
 
-  function getBitAt(NUM, IDX) {
-    if (IDX > 31 || IDX < 0) return "";
-    let cValue = NUM;
-    if (IDX > parseInt(cValue).toString(2).length && !fullLength) return "";
-    return (parseInt(cValue) >>> IDX) & 1;
-  }
-
   function binaryReformat(Value, neg = true) {
     let computedValue = (Value >>> 0).toString(2);
     let newValue = 0;
@@ -94,10 +87,6 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
       if (!neg) computedValue = "0" + computedValue;
     }
     return computedValue;
-  }
-
-  function clamp(value, min, max) {
-    return Math.max(min, Math.min(value, max));
   }
 
   function binaryToDecimal(computedValue) {

@@ -14,7 +14,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     "use strict";
 
     if (!Scratch.extensions.unsandboxed) {
-        throw new Error("This extension has to be used unsandboxed, please.");
+        throw new Error("This extension must be used unsandboxed");
     }
 
     const extraFeaturesOn = Scratch.extensions.isPenguinMod;

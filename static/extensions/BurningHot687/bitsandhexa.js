@@ -234,102 +234,16 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           blockType: Scratch.BlockType.LABEL,
         },
         {
-          opcode: "largestInt",
-          text: "largest positive integer",
+          opcode: "bitwiseConstants",
+          text: "bitwise constant [CONSTANT]",
           blockType: Scratch.BlockType.REPORTER,
           disableMonitor: true,
-          switches: [
-            "smallestInt",
-            "largestUint",
-            "largestPosFloat",
-            "smallestPosFloat",
-            "smallestNegativeFloat",
-            "largestNegativeFloat",
-          ],
-        },
-        {
-          opcode: "smallestInt",
-          text: "smallest negative integer",
-          blockType: Scratch.BlockType.REPORTER,
-          disableMonitor: true,
-          switches: [
-            "largestInt",
-            "largestUint",
-            "largestPosFloat",
-            "smallestPosFloat",
-            "smallestNegativeFloat",
-            "largestNegativeFloat",
-          ],
-        },
-        {
-          opcode: "largestUint",
-          text: "largest unsigned integer",
-          blockType: Scratch.BlockType.REPORTER,
-          disableMonitor: true,
-          switches: [
-            "largestInt",
-            "smallestInt",
-            "largestPosFloat",
-            "smallestPosFloat",
-            "smallestNegativeFloat",
-            "largestNegativeFloat",
-          ],
-        },
-        {
-          opcode: "largestPosFloat",
-          text: "largest positive float",
-          blockType: Scratch.BlockType.REPORTER,
-          disableMonitor: true,
-          switches: [
-            "largestInt",
-            "smallestInt",
-            "largestUint",
-            "smallestPosFloat",
-            "smallestNegativeFloat",
-            "largestNegativeFloat",
-          ],
-        },
-        {
-          opcode: "smallestPosFloat",
-          text: "smallest positive float",
-          blockType: Scratch.BlockType.REPORTER,
-          disableMonitor: true,
-          switches: [
-            "largestInt",
-            "smallestInt",
-            "largestUint",
-            "largestPosFloat",
-            "smallestNegativeFloat",
-            "largestNegativeFloat",
-          ],
-        },
-        {
-          opcode: "smallestNegativeFloat",
-          text: "smallest negative float",
-          blockType: Scratch.BlockType.REPORTER,
-          disableMonitor: true,
-          switches: [
-            "largestInt",
-            "smallestInt",
-            "largestUint",
-            "largestPosFloat",
-            "smallestPosFloat",
-            "largestNegativeFloat",
-          ],
-        },
-        {
-          opcode: "largestNegativeFloat",
-          text: "largest negative float",
-          blockType: Scratch.BlockType.REPORTER,
-          disableMonitor: true,
-          switches: [
-            "largestInt",
-            "smallestInt",
-            "largestUint",
-            "largestPosFloat",
-            "smallestPosFloat",
-            "smallestNegativeFloat",
-          ],
+          arguments: {
+            CONSTANT: {
+              type: Scratch.ArgumentType.STRING,
+              menu: "CONSTANT",
+            },
+          },
         },
         "---",
         {
@@ -876,6 +790,19 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             acceptReporters: false,
             items: basesArray.slice(1),
           },
+          CONSTANT: {
+            acceptReporters: false,
+            items: [
+              "largest int",
+              "largest uint",
+              "smallest int",
+              "largest positive f32",
+              "smallest positive f32",
+              "NaN f32",
+              "positive infinity f32",
+              "largest safe positive f32",
+            ],
+          },
         },
       };
     }
@@ -1210,32 +1137,27 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
       return myDataView.getFloat32(0, false);
     }
 
-    largestInt() {
-      return 0x7fffffff >> 0;
-    }
-
-    smallestInt() {
-      return 0x80000000 >> 0;
-    }
-
-    largestUint() {
-      return 0xffffffff >>> 0;
-    }
-
-    largestPosFloat() {
-      return 3.4028235e38;
-    }
-
-    smallestPosFloat() {
-      return 1.4012985e-45;
-    }
-
-    smallestNegativeFloat() {
-      return -3.4028235e38;
-    }
-
-    largestNegativeFloat() {
-      return -1.4012985e-45;
+    bitwiseConstants(args) {
+      switch (args.CONSTANT) {
+        case "largest int":
+          return (Math.pow(2, 31) - 1) >> 0;
+        case "largest uint":
+          return (Math.pow(2, 32) - 1) >>> 0;
+        case "smallest int":
+          return -Math.pow(2, 31) >> 0;
+        case "largest positive f32":
+          return 3.4028235e38;
+        case "smallest positive f32":
+          return 1.4012985e-45;
+        case "NaN f32":
+          return Number.NaN;
+        case "positive infinity f32":
+          return Number.POSITIVE_INFINITY;
+        case "largest safe positive f32":
+          return Math.pow(2, 24);
+        // Complete later as I am now realizing f32 isn't exactly everywhere here
+        // I am worried about how everything I have reads f32, and whether I can represent them in f64 lol
+      }
     }
   }
   Scratch.extensions.register(new Extension());

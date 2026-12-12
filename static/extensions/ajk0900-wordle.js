@@ -112,6 +112,7 @@
             const result = Array(guess.length).fill("X");
             const remaining = answer.split("");
 
+            // Check correctly positioned letters
             for (let i = 0; i < guess.length; i++) {
                 if (guess[i] === answer[i]) {
                     result[i] = "G";
@@ -119,6 +120,7 @@
                 }
             }
 
+            // Check incorrectly positioned letters
             for (let i = 0; i < guess.length; i++) {
                 if (result[i] === "G") continue;
 

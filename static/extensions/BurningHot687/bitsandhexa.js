@@ -8,7 +8,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 **/
 
-// Bitwise+ Extension v1.5.1
+// Bitwise+ Extension v1.5.2
 
 (function (Scratch) {
   "use strict";
@@ -251,6 +251,21 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           blockType: Scratch.BlockType.LABEL,
         },
         {
+          opcode: "getIndexOfString",
+          text: "get index [NUM] of [STR]",
+          blockType: Scratch.BlockType.REPORTER,
+          disableMonitor: true,
+          arguments: {
+            NUM: {
+              type: Scratch.ArgumentType.NUMBER,
+            },
+            STR: {
+              type: Scratch.ArgumentType.STRING,
+              defaultValue: "4d2",
+            },
+          },
+        },
+        {
           opcode: "hexaNum",
           text: "Ox[NUM]",
           switchText: "Ox",
@@ -424,63 +439,6 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
                 menu: "BASES",
               },
             },
-          },
-          {
-            opcode: "getBitAtIdx",
-            text: "get bit at index [IDX] of [NUM]",
-            switchText: "get bit",
-            blockType: Scratch.BlockType.REPORTER,
-            disableMonitor: true,
-            allowDropAnywhere: true,
-            arguments: {
-              IDX: {
-                type: Scratch.ArgumentType.NUMBER,
-                defaultValue: 3,
-              },
-              NUM: {
-                type: Scratch.ArgumentType.STRING,
-                defaultValue: "13",
-              },
-            },
-            switches: ["getHexAtIdx", "getOctAtIdx"],
-          },
-          {
-            opcode: "getHexAtIdx",
-            text: "get hex at index [IDX] of [NUM]",
-            switchText: "get hex",
-            blockType: Scratch.BlockType.REPORTER,
-            disableMonitor: true,
-            allowDropAnywhere: true,
-            arguments: {
-              IDX: {
-                type: Scratch.ArgumentType.NUMBER,
-                defaultValue: 0,
-              },
-              NUM: {
-                type: Scratch.ArgumentType.STRING,
-                defaultValue: "de5",
-              },
-            },
-            switches: ["getBitAtIdx", "getOctAtIdx"],
-          },
-          {
-            opcode: "getOctAtIdx",
-            text: "get octal at index [IDX] of [NUM]",
-            switchText: "get octal",
-            blockType: Scratch.BlockType.REPORTER,
-            disableMonitor: true,
-            allowDropAnywhere: true,
-            arguments: {
-              IDX: {
-                type: Scratch.ArgumentType.NUMBER,
-                defaultValue: 1,
-              },
-              NUM: {
-                type: Scratch.ArgumentType.STRING,
-                defaultValue: "213",
-              },
-            },
-            switches: ["getBitAtIdx", "getHexAtIdx"],
           },
           "---",
           {
@@ -916,32 +874,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
       return computeValue;
     }
 
-    getBitAtIdx(args) {
-      return getBitAt(args.NUM, args.IDX);
-    }
-
-    getHexAtIdx(args) {
-      if (args.IDX > 7 || args.IDX < 0) return "";
-      let cValue = args.NUM;
-      if (!(isItDecimal(cValue) || isItHexadecimal(cValue))) return "";
-      if (isItHexadecimal(cValue) && /[abcdef]/i.test(cValue)) {
-        cValue = "0x" + cValue;
-      }
-      if (args.IDX > parseInt(cValue).toString(16).length && !fullLength)
-        return "";
-      return ((parseInt(cValue) >>> (args.IDX * 4)) & 15).toString(16);
-    }
-
-    getOctAtIdx(args) {
-      if (args.IDX > 10 || args.IDX < 0) return "";
-      let cValue = args.NUM;
-      if (!(isItDecimal(cValue) || isItHexadecimal(cValue))) return "";
-      if (isItHexadecimal(cValue) && /[abcdef]/i.test(cValue)) {
-        cValue = "0x" + cValue;
-      }
-      if (args.IDX > parseInt(cValue).toString(8).length && !fullLength)
-        return "";
-      return ((parseInt(cValue) >>> (args.IDX * 3)) & 7).toString(8);
+    getIndexOfString(args) {
+      let str = args.STR;
+      return str[str.length - args.NUM - 1] ?? "";
     }
 
     signedRightShiftBitz(args) {

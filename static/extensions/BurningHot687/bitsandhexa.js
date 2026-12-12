@@ -267,7 +267,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         },
         {
           text: "Floats and Bytes",
-          type: Scratch.BlockType.LABEL,
+          blockType: Scratch.BlockType.LABEL,
         },
         {
           opcode: "convertSingleToBases",

@@ -427,10 +427,10 @@
                 scriptStart() {
                     if(!this.script.yields) return;
                     if(this.isProcedure) this.source += 'return '
-                    this.source += 'yield* vm.divAlgEffects.effRun(function*(){\n"
+                    this.source += 'yield* vm.divAlgEffects.effRun(function*(){\n' 
                 },
                 scriptEnd() {
-                    if(this.script.yields) this.source +='\n}());
+                    if(this.script.yields) this.source +='\n}());'
                 }, 
             }};
         }

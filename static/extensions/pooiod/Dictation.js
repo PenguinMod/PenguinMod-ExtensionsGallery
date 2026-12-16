@@ -1,6 +1,6 @@
 // Name: Dictation
 // ID: pooiod7Dictation
-// Version: 2.0.1
+// Version: 2.0.2
 // Description: 
 // By: pooiod7 <https://scratch.mit.edu/users/pooiod7/>
 // Builds: main
@@ -25,7 +25,7 @@
             this.isListening = false;
 
             (function () {
-                if ((window.SpeechRecognition || window.webkitSpeechRecognition) && !navigator.brave) {
+                if ((window.SpeechRecognition || window.webkitSpeechRecognition) && !(window.navigator && navigator.brave)) {
                     return;
                 }
 

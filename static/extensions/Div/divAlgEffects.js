@@ -97,7 +97,7 @@
 
     class Extension {
         constructor() {
-            if(!vm.divAlgEffects) {
+            if(!vm.divAlgEffects && !vm.runtime.pmVersion) {
                 const oldDescendStack = vm.exports.JSGenerator.prototype.descendStack
                 vm.exports.JSGenerator.prototype.descendStack = function(nodes, frame) {
                     return vm.divAlgEffects.descendStack.call(this, oldDescendStack, nodes, frame)
@@ -105,6 +105,9 @@
             }
             vm.divAlgEffects = divAlgEffects
             vm.runtime.registerCompiledExtensionBlocks('divAlgEffects', this.getCompileInfo());
+            // port compatibility
+            if(vm.runtime.pmVersion)
+                vm.extensionManager.extendCompiler("divAlgEffects", this.extendCompiler.bind(this));
         }
         getInfo = () => ({
             id: "divAlgEffects",
@@ -417,6 +420,20 @@
                 }
             }
         })
+
+        // port compatibility
+        extendCompiler() {
+            return {ir: {}, js: {
+                scriptStart() {
+                    if(!this.script.yields) return;
+                    if(this.isProcedure) this.source += 'return '
+                    this.source += 'yield* vm.divAlgEffects.effRun(function*(){\n' 
+                },
+                scriptEnd() {
+                    if(this.script.yields) this.source +='\n}());'
+                }, 
+            }};
+        }
 
         effPerform() {
             return "noop"

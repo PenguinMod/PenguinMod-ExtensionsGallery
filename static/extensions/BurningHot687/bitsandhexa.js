@@ -213,6 +213,21 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             },
           },
         },
+        {
+          opcode: "castNumberType",
+          text: "cast [NUM] to [TYPE]",
+          blockType: Scratch.BlockType.REPORTER,
+          disableMonitor: true,
+          arguments: {
+            NUM: {
+              type: Scratch.ArgumentType.NUMBER,
+            },
+            TYPE: {
+              type: Scratch.ArgumentType.STRING,
+              menu: "CAST",
+            },
+          },
+        },
         "---",
         {
           text: "Floats and Bytes",
@@ -654,6 +669,10 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
               "largest safe positive f32",
             ],
           },
+          CAST: {
+            acceptReporters: false,
+            items: ["i8", "u8", "i16", "u16"],
+          },
         },
       };
     }
@@ -897,6 +916,20 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           return Math.pow(2, 24);
         // Complete later as I am now realizing f32 isn't exactly everywhere here
         // I am worried about how everything I have reads f32, and whether I can represent them in f64 lol
+      }
+    }
+
+    castNumberType(args) {
+      const num = args.NUM;
+      switch (args.TYPE) {
+        case "i8":
+          return new Int8Array([num])[0];
+        case "u8":
+          return new Uint8Array([num])[0];
+        case "i16":
+          return new Int16Array([num])[0];
+        case "u16":
+          return new Uint16Array([num])[0];
       }
     }
   }

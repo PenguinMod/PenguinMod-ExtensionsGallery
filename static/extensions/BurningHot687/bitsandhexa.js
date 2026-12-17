@@ -832,12 +832,11 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
       return computeValue;
     }
 
+    // To be clear, this simply reverses the endianness, not really just little endian
     convertToLittleEndian(args) {
-      let computeValue = parseInt(args.NUM);
-      computeValue = new Int32Array([computeValue]);
-      computeValue.reverse();
-      const myDataView = new DataView(computeValue.buffer);
-      return myDataView.getInt32(0, false);
+      const view = new DataView(new ArrayBuffer(4));
+      view.setInt32(0, parseInt(args.NUM), true);
+      return view.getInt32(0, false);
     }
 
     convertSingleToBases(args) {

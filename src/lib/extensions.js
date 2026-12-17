@@ -609,12 +609,6 @@ export default [
         isGitHub: true,
     },
     {
-        name: "Cryptography",
-        description: "Hash, encrypt and verify values using various algorithms. Actual security not guaranteed",
-        code: "gaimerI17/crypto.js",
-        banner: "gaimerI17/crypto.avif",
-        creator: "gaimerI",
-        name: "MIDI Controller",
         description: "Use a MIDI keyboard to interact with projects!",
         code: "electricfuzzball_pm/MIDI.js",
         banner: "electricfuzzball_pm/MIDI.svg",

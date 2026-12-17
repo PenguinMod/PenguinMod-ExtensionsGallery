@@ -26,8 +26,6 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     Argument: {},
   };
 
-  let fullLength = true;
-  let selLengthIsFull = true;
   let extOpen = false;
   let basesArray = ["decimal", "binary", "hexadecimal", "octal"];
   const icon =
@@ -74,47 +72,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     }
   }
 
-  function binaryReformat(Value, neg = true) {
-    let computedValue = (Value >>> 0).toString(2);
-    let newValue = 0;
-    for (let i = 0; i < computedValue.length; i++) {
-      if (computedValue[i] == "0") break;
-      newValue++;
-    }
-    newValue--;
-    if (!fullLength) {
-      if (neg) computedValue = computedValue.slice(newValue);
-      if (!neg) computedValue = "0" + computedValue;
-    }
-    return computedValue;
-  }
-
-  function binaryToDecimal(computedValue) {
-    let newerValue = 0;
-    for (let i = computedValue.length; i > 0; i--) {
-      newerValue +=
-        parseInt(computedValue[i - 1]) *
-        Math.pow(2, computedValue.length - i) *
-        (i === 1 ? -1 : 1);
-    }
-    return newerValue;
-  }
-
-  function binaryStupidity(value) {
-    return fullLength
-      ? value
-      : binaryToDecimal(
-          binaryReformat(value, binaryToDecimal(value.toString(2)) < 0),
-        );
-  }
-
-  function leadingZeroez(computeValue) {
-    let returnValue = "";
-    for (let i = 0; i < computeValue.length; i++) {
-      if (computeValue[i] != "0") break;
-      returnValue = returnValue.concat("0");
-    }
-    return returnValue;
+  function binaryReformat(Value) {
+    return (Value >>> 0).toString(2);
   }
 
   function chooseBaseValue(text) {
@@ -294,49 +253,12 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         {
           opcode: "convertToLittleEndian",
           text: "reverse endianness of [NUM]",
-          tooltip:
-            "This just basically reverses the byte order. Doesn't support dynamic length.",
           blockType: Scratch.BlockType.REPORTER,
           disableMonitor: true,
           arguments: {
             NUM: {
               type: Scratch.ArgumentType.STRING,
               defaultValue: "37",
-            },
-          },
-        },
-        "---",
-        {
-          text: "Configuration Settings ⚠",
-          blockType: Scratch.BlockType.LABEL,
-        },
-        {
-          text: "Likely to not work as intended!",
-          blockType: Scratch.BlockType.LABEL,
-        },
-        {
-          opcode: "binaryLengthSetter",
-          text: "use a [LENGTH] length for binary",
-          blockType: Scratch.BlockType.COMMAND,
-          arguments: {
-            LENGTH: {
-              type: Scratch.ArgumentType.STRING,
-              menu: "LENGTHS",
-            },
-          },
-        },
-        {
-          opcode: "binaryLengthGetter",
-          text: "using [LENGTH] length?",
-          blockType: Scratch.BlockType.BOOLEAN,
-          label: selLengthIsFull
-            ? "using static length"
-            : "using dynamic length",
-          disableMonitor: true, // NEED TO FIX SOMEDAY
-          arguments: {
-            LENGTH: {
-              type: Scratch.ArgumentType.STRING,
-              menu: "LENGTHS",
             },
           },
         },
@@ -711,10 +633,6 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             acceptReporters: false,
             items: basesArray.slice(),
           },
-          LENGTHS: {
-            acceptReporters: false,
-            items: ["static", "dynamic"],
-          },
           ENCODING: {
             acceptReporters: false,
             items: ["UTF-16", "Unicode"],
@@ -749,30 +667,6 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
       window.open("https://extensions.penguinmod.com/docs/bitsandhexa");
     }
 
-    binaryLengthGetter(args) {
-      // Still need to fix monitors here lol
-      switch (args.LENGTH) {
-        case "static":
-          selLengthIsFull = true;
-          return fullLength;
-        case "dynamic":
-          selLengthIsFull = false;
-          return !fullLength;
-      }
-      // Scratch.vm.runtime.requestToolboxExtensionsUpdate();
-    }
-
-    binaryLengthSetter(args) {
-      switch (args.LENGTH) {
-        case "static":
-          fullLength = true;
-          break;
-        case "dynamic":
-          fullLength = false;
-          break;
-      }
-    }
-
     isNumActuallyBase(args) {
       let computeValue = args.NUM;
       if (isInCorrectFormat(computeValue) === false) {
@@ -794,53 +688,21 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         return args.NUM;
       }
 
-      if (fullLength) {
-        computeValue = parseInt(computeValue, chooseBaseValue(args.FROM));
-      } else {
-        switch (basesArray.indexOf(args.FROM)) {
-          case 0:
-            computeValue = parseInt(computeValue);
-            break;
-          case 1:
-            computeValue = binaryToDecimal(computeValue);
-            break;
-          case 2:
-            computeValue = binaryToDecimal(
-              leadingZeroez(computeValue) +
-                (parseInt(computeValue, 16) >>> 0).toString(2),
-            );
-            break;
-          case 3:
-            computeValue = binaryToDecimal(
-              leadingZeroez(computeValue) +
-                (parseInt(computeValue, 8) >>> 0).toString(2),
-            );
-            break;
-        }
-      }
-      if (fullLength) computeValue = computeValue >> 0;
+      computeValue = parseInt(computeValue, chooseBaseValue(args.FROM));
+      computeValue = computeValue >> 0;
 
-      let negative = computeValue < 0;
       switch (basesArray.indexOf(args.BASE)) {
         case 0:
           computeValue = computeValue.toString(10);
           break;
         case 1:
-          computeValue = binaryReformat(computeValue, computeValue < 0);
+          computeValue = binaryReformat(computeValue);
           break;
         case 2:
-          computeValue = parseInt(
-            binaryReformat(computeValue, negative),
-            2,
-          ).toString(16);
-          if (!fullLength && !negative) computeValue = "0" + computeValue;
+          computeValue = parseInt(binaryReformat(computeValue), 2).toString(16);
           break;
         case 3:
-          computeValue = parseInt(
-            binaryReformat(computeValue, negative),
-            2,
-          ).toString(8);
-          if (!fullLength && !negative) computeValue = "0" + computeValue;
+          computeValue = parseInt(binaryReformat(computeValue), 2).toString(8);
           break;
         default:
           return "";
@@ -856,93 +718,70 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
     signedRightShiftBitz(args) {
       let computeValue = args.NUM;
-      if (fullLength) {
-        return computeValue >> args.AMOUNT;
-      }
-
-      computeValue =
-        leadingZeroez(computeValue) + (computeValue >> args.AMOUNT).toString(2);
-      let signBit = computeValue[0];
-      return binaryToDecimal(signBit.repeat(args.AMOUNT) + computeValue);
+      return computeValue >> args.AMOUNT;
     }
 
     leftShiftBitz(args) {
       let computeValue = args.NUM;
-      if (fullLength) return computeValue << args.AMOUNT;
-
-      return binaryToDecimal(
-        leadingZeroez(computeValue) + (computeValue << args.AMOUNT).toString(2),
-      );
+      return computeValue << args.AMOUNT;
     }
 
     unsignedRightShiftBitz(args) {
       let computeValue = args.NUM;
-      return binaryStupidity(computeValue >>> args.AMOUNT);
+      return computeValue >>> args.AMOUNT;
     }
 
     circularRightShiftBitz(args) {
       let computeValue = args.NUM;
       const amt = ((args.AMOUNT % 32) + 32) % 32;
-      return binaryStupidity(
-        (computeValue >>> amt) |
-          (computeValue <<
-            (fullLength
-              ? 32 - amt
-              : binaryReformat(computeValue).length - amt)),
-      );
+      return (computeValue >>> amt) | (computeValue << (32 - amt));
     }
 
     circularLeftShiftBitz(args) {
       let computeValue = args.NUM;
       const amt = ((args.AMOUNT % 32) + 32) % 32;
-      return binaryStupidity(
-        (computeValue << amt) |
-          (computeValue >>>
-            (fullLength
-              ? 32 - amt
-              : binaryReformat(computeValue).length - amt)),
-      );
+      return (computeValue << amt) | (computeValue >>> (32 - amt));
     }
 
     bitwiseAndOperator(args) {
       let value1 = args.NUM;
       let value2 = args.NUM2;
-      return binaryStupidity(value1 & value2);
+      return value1 & value2;
     }
 
     bitwiseOrOperator(args) {
       let value1 = args.NUM;
       let value2 = args.NUM2;
-      return binaryStupidity(value1 | value2);
+      return value1 | value2;
     }
 
     bitwiseXorOperator(args) {
       let value1 = args.NUM;
       let value2 = args.NUM2;
-      return binaryStupidity(value1 ^ value2);
+      return value1 ^ value2;
     }
 
     bitwiseNotOperator(args) {
       let value1 = args.NUM;
-      return binaryStupidity(~value1);
+      return ~value1;
     }
 
     bitwiseNandOperator(args) {
       let value1 = args.NUM;
       let value2 = args.NUM2;
-      return binaryStupidity(~(value1 & value2));
+      return ~(value1 & value2);
     }
 
     bitwiseNorOperator(args) {
       let value1 = args.NUM;
       let value2 = args.NUM2;
-      return binaryStupidity(~(value1 | value2));
+      return ~(value1 | value2);
     }
 
     bitwiseXnorOperator(args) {
       let value1 = args.NUM;
       let value2 = args.NUM2;
-      return binaryStupidity(~(value1 ^ value2));
+      return ~(value1 ^ value2);
     }
 
     someBaseToDec(args) {

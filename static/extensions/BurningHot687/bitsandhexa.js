@@ -663,7 +663,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
               "largest uint",
               "smallest int",
               "largest positive f32",
-              "smallest positive f32",
+              "smallest positive subnormal f32",
+              "smallest positive normal f32",
               "NaN f32",
               "positive infinity f32",
               "largest safe positive f32",
@@ -906,8 +907,10 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           return -Math.pow(2, 31) >> 0;
         case "largest positive f32":
           return 3.4028235e38;
-        case "smallest positive f32":
+        case "smallest positive subnormal f32":
           return 1.4012985e-45;
+        case "smallest positive normal f32":
+          return 1.1754944e-38;
         case "NaN f32":
           return Number.NaN;
         case "positive infinity f32":

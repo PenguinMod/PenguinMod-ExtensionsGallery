@@ -235,7 +235,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         },
         {
           opcode: "convertSingleToBases",
-          text: "f32 [NUM] to [BASE]",
+          text: "convert f32 [NUM] to [BASE]",
           blockType: Scratch.BlockType.REPORTER,
           disableMonitor: true,
           arguments: {
@@ -251,7 +251,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         },
         {
           opcode: "convertBasesToSingle",
-          text: "[NUM] in [BASE] to f32",
+          text: "convert [NUM] in [BASE] to f32",
           blockType: Scratch.BlockType.REPORTER,
           disableMonitor: true,
           arguments: {

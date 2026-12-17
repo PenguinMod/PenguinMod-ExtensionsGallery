@@ -1,4 +1,4 @@
-# Bitwise+ v1.6
+# Bitwise+ v1.7
 
 ## By BurningHot687
 
@@ -110,7 +110,7 @@ Returns bitwise NOT of bitwise XOR, aka XNOR.
 
 ## Extras
 
-These blocks are more experimental and require caution. These are meant to be used for specific-use cases.
+These blocks are meant to be used for specific-use cases, so they are tucked away until you need them.
 
 ### Strings
 
@@ -152,7 +152,8 @@ Returns selected constant. Constants include:
 - _largest uint_: `4294967295` (2^32 - 1), the maximum unsigned 32-bit integer.
 - _smallest int_: `-2147483648` (-2^31), the minimum signed 32-bit integer.
 - _largest positive f32_: `3.4028235e+38`, the largest finite positive 32-bit float.
-- _smallest positive f32_: `1.4012985e-45`, the smallest positive subnormal 32-bit float.
+- _smallest positive subnormal f32_: `1.4012985e-45`, the smallest positive subnormal 32-bit float.
+- _smallest positive normal f32_: `1.1754944e-38`, the smallest positive normal 32-bit float possible without losing precision
 - _largest safe positive f32_: `16777216` (2^24), the largest integer possible in a 32-bit float without losing precision.
 - _NaN f32_: `NaN` (Not a Number).
 - _positive infinity f32_: `Infinity`.
@@ -165,18 +166,29 @@ Returns selected constant. Constants include:
 
 Returns the character from the index provided of the string. Indexing works backwards, starting at 0 on the last character and incrementing left. Accepts any string, not just numbers of any base.
 
+```scratch
+(cast (128) to [i8 v]::#15448f
+```
+
+Returns the original value cast to the type selected. Types include:
+
+- _i8_: signed 8-bit integer
+- _u8_: unsigned 8-bit integer
+- _i16_: signed 16-bit integer
+- _u16_: unsigned 16-bit integer
+
 ### Floats and Bytes
 
-Due to the way f32 stored, there may be precision errors unless using the exact right float values.
+Due to the way f32 values are stored, there may be precision errors unless using the exact right float values.
 
 ```scratch
-(f32 (6.28) to [binary v]::#15448f
+(convert f32 (6.28) to [binary v]::#15448f
 ```
 
 Returns converted value from original f32 into the base.
 
 ```scratch
-([f00] in [hexadecimal v] to f32::#15448f
+(convert [f00] in [hexadecimal v] to f32::#15448f
 ```
 
 Returns converted value from the original value read as base into f32.
@@ -186,19 +198,3 @@ Returns converted value from the original value read as base into f32.
 ```
 
 Returns reversed byte order of input.
-
-### Configuration Settings (Deprecated)
-
-These will be removed in a future update but are still available currently. These change how numbers are read to allow any amount of bits for integers. _static_ and _dynamic_ are the two modes, and _static_ is on by default.
-
-```scratch
-use a [dynamic v] length for binary::#15448f
-```
-
-Changes the representation of binary numbers. Two's complement is applied to the most significant bit provided rather than the 32nd bit in dynamic mode.
-
-```scratch
-<using [static v] length?::#15448f
-```
-
-Returns true if using the length option selected.

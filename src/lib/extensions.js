@@ -655,6 +655,15 @@ export default [
         documentation: "WebAssembly",
         unstableReason: "Contains WebAssembly features that are not yet supported in all browsers.",
     },
+    {
+    name: "PM3D",
+    description: "A simple-to-use 3D extension for PenguinMod!",
+    code: "electricfuzzball_pm/pm3d.js",
+    banner: "electricfuzzball_pm/pm3d.svg",
+    creator: "FloppyDisk-OSC",
+    creatorAlias: "ElectricFuzzball_PM",
+    isGitHub: true,
+    },    
     /*{
         name: "PenguinAI",
         description: "Talk to AI! Use Models like DALL-E-3, GPT, LLama, Claude, and more!",

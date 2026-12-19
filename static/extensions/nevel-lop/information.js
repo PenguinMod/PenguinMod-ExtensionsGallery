@@ -24,14 +24,17 @@
         }
 
         getInfo() {
-            return {
-                id: 'nevelinformation',
-                name: 'Information and Stuff',
-                color1: '#526B91',
-                color2: '#405779',
-                color3: '#304563',
+    return {
+        id: 'nevelinformation',
+        name: 'Information and Stuff',
 
-                blocks: [
+        menuIconURI: "data:image/svg+xml;base64,PASTE_YOUR_BASE64_HERE",
+
+        color1: '#526B91',
+        color2: '#405779',
+        color3: '#304563',
+
+        blocks: [
 
                     // PROJECT INFORMATION
                     { blockType: Scratch.BlockType.LABEL, text: 'Project Information' },

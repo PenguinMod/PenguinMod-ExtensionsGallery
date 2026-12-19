@@ -2,6 +2,26 @@
 (function (Scratch) {
     'use strict';
 
+    const NA = 'Not available';
+
+    function getValue(callback) {
+        try {
+            const value = callback();
+
+            if (value === undefined || value === null || value === '') {
+                return NA;
+            }
+
+            return value;
+        } catch (error) {
+            return NA;
+        }
+    }
+
+    function getNavigatorValue(property) {
+        return getValue(() => navigator[property]);
+    }
+
     class InformationAndStuff {
         getInfo() {
             return {
@@ -12,98 +32,203 @@
                 color3: '#304563',
 
                 blocks: [
-                    {
-                        opcode: 'browserName',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'browser name'
-                    },
-                    {
-                        opcode: 'operatingSystem',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'operating system'
-                    },
-                    {
-                        opcode: 'screenWidth',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'screen width'
-                    },
-                    {
-                        opcode: 'screenHeight',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'screen height'
-                    },
-                    {
-                        opcode: 'language',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'preferred language'
-                    },
-                    {
-                        opcode: 'currentDate',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'current date'
-                    },
-                    {
-                        opcode: 'currentTime',
-                        blockType: Scratch.BlockType.REPORTER,
-                        text: 'current time'
-                    },
-                    {
-                        opcode: 'onlineStatus',
-                        blockType: Scratch.BlockType.BOOLEAN,
-                        text: 'browser is online?'
-                    }
+                    // PROJECT INFORMATION
+                    { blockType: Scratch.BlockType.LABEL, text: 'Project Information' },
+                    { opcode: 'projectName', blockType: Scratch.BlockType.REPORTER, text: 'project name' },
+                    { opcode: 'projectSize', blockType: Scratch.BlockType.REPORTER, text: 'project data size' },
+                    { opcode: 'projectRuntime', blockType: Scratch.BlockType.REPORTER, text: 'project runtime' },
+                    { opcode: 'projectSaved', blockType: Scratch.BlockType.REPORTER, text: 'project saved status' },
+
+                    // DEVICE INFORMATION
+                    { blockType: Scratch.BlockType.LABEL, text: 'Device Information' },
+                    { opcode: 'screenColorDepth', blockType: Scratch.BlockType.REPORTER, text: 'screen color depth' },
+                    { opcode: 'pixelRatio', blockType: Scratch.BlockType.REPORTER, text: 'device pixel ratio' },
+                    { opcode: 'touchscreen', blockType: Scratch.BlockType.REPORTER, text: 'touchscreen supported?' },
+                    { opcode: 'cpuCores', blockType: Scratch.BlockType.REPORTER, text: 'logical CPU cores' },
+                    { opcode: 'deviceMemory', blockType: Scratch.BlockType.REPORTER, text: 'device memory (approx. GB)' },
+                    { opcode: 'orientation', blockType: Scratch.BlockType.REPORTER, text: 'screen orientation' },
+                    { opcode: 'mobile', blockType: Scratch.BlockType.REPORTER, text: 'mobile device?' },
+
+                    // BROWSER INFORMATION
+                    { blockType: Scratch.BlockType.LABEL, text: 'Browser Information' },
+                    { opcode: 'userAgent', blockType: Scratch.BlockType.REPORTER, text: 'browser user agent' },
+                    { opcode: 'browserLanguage', blockType: Scratch.BlockType.REPORTER, text: 'browser language' },
+                    { opcode: 'cookies', blockType: Scratch.BlockType.REPORTER, text: 'cookies enabled?' },
+                    { opcode: 'vendor', blockType: Scratch.BlockType.REPORTER, text: 'browser vendor' },
+                    { opcode: 'platform', blockType: Scratch.BlockType.REPORTER, text: 'browser platform' },
+                    { opcode: 'javascript', blockType: Scratch.BlockType.REPORTER, text: 'JavaScript enabled?' },
+
+                    // TIME AND DATE
+                    { blockType: Scratch.BlockType.LABEL, text: 'Time and Date' },
+                    { opcode: 'year', blockType: Scratch.BlockType.REPORTER, text: 'current year' },
+                    { opcode: 'month', blockType: Scratch.BlockType.REPORTER, text: 'current month' },
+                    { opcode: 'day', blockType: Scratch.BlockType.REPORTER, text: 'current day' },
+                    { opcode: 'weekday', blockType: Scratch.BlockType.REPORTER, text: 'day of the week' },
+                    { opcode: 'hour', blockType: Scratch.BlockType.REPORTER, text: 'current hour' },
+                    { opcode: 'minute', blockType: Scratch.BlockType.REPORTER, text: 'current minute' },
+                    { opcode: 'second', blockType: Scratch.BlockType.REPORTER, text: 'current second' },
+                    { opcode: 'timezone', blockType: Scratch.BlockType.REPORTER, text: 'time zone' },
+                    { opcode: 'utcOffset', blockType: Scratch.BlockType.REPORTER, text: 'UTC offset (minutes)' },
+
+                    // DISPLAY INFORMATION
+                    { blockType: Scratch.BlockType.LABEL, text: 'Display Information' },
+                    { opcode: 'availableWidth', blockType: Scratch.BlockType.REPORTER, text: 'available screen width' },
+                    { opcode: 'availableHeight', blockType: Scratch.BlockType.REPORTER, text: 'available screen height' },
+                    { opcode: 'windowWidth', blockType: Scratch.BlockType.REPORTER, text: 'window width' },
+                    { opcode: 'windowHeight', blockType: Scratch.BlockType.REPORTER, text: 'window height' },
+                    { opcode: 'fullscreen', blockType: Scratch.BlockType.REPORTER, text: 'fullscreen?' },
+                    { opcode: 'zoom', blockType: Scratch.BlockType.REPORTER, text: 'page zoom approximation' },
+
+                    // CONNECTION INFORMATION
+                    { blockType: Scratch.BlockType.LABEL, text: 'Connection Information' },
+                    { opcode: 'online', blockType: Scratch.BlockType.REPORTER, text: 'browser online?' },
+                    { opcode: 'connectionType', blockType: Scratch.BlockType.REPORTER, text: 'connection type' },
+                    { opcode: 'connectionSpeed', blockType: Scratch.BlockType.REPORTER, text: 'estimated download speed (Mbps)' },
+                    { opcode: 'effectiveType', blockType: Scratch.BlockType.REPORTER, text: 'effective connection type' }
                 ]
             };
         }
 
-        browserName() {
-            const ua = navigator.userAgent;
+        // PROJECT INFORMATION
+        // These require a verified PenguinMod project API.
+        projectName() { return NA; }
+        projectSize() { return NA; }
+        projectRuntime() { return NA; }
+        projectSaved() { return NA; }
 
-            if (ua.includes('Edg/')) return 'Microsoft Edge';
-            if (ua.includes('OPR/')) return 'Opera';
-            if (ua.includes('Firefox/')) return 'Firefox';
-            if (ua.includes('Chrome/')) return 'Google Chrome';
-            if (ua.includes('Safari/')) return 'Safari';
-
-            return 'Unknown';
+        // DEVICE INFORMATION
+        screenColorDepth() {
+            return getValue(() => screen.colorDepth);
         }
 
-        operatingSystem() {
-            const ua = navigator.userAgent;
-
-            if (/Windows NT/i.test(ua)) return 'Windows';
-            if (/Android/i.test(ua)) return 'Android';
-            if (/iPhone|iPad|iPod/i.test(ua)) return 'iOS';
-            if (/Mac OS X/i.test(ua)) return 'macOS';
-            if (/Linux/i.test(ua)) return 'Linux';
-
-            return 'Unknown';
+        pixelRatio() {
+            return getValue(() => window.devicePixelRatio);
         }
 
-        screenWidth() {
-            return screen.width;
+        touchscreen() {
+            return getValue(() =>
+                navigator.maxTouchPoints > 0 ? 'Yes' : 'No'
+            );
         }
 
-        screenHeight() {
-            return screen.height;
+        cpuCores() {
+            return getNavigatorValue('hardwareConcurrency');
         }
 
-        language() {
-            return navigator.language || 'Unknown';
+        deviceMemory() {
+            return getValue(() => navigator.deviceMemory);
         }
 
-        currentDate() {
-            return new Date().toLocaleDateString();
+        orientation() {
+            return getValue(() => screen.orientation.type);
         }
 
-        currentTime() {
-            return new Date().toLocaleTimeString();
+        mobile() {
+            return getValue(() =>
+                /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+                    ? 'Yes' : 'No'
+            );
         }
 
-        onlineStatus() {
-            return navigator.onLine;
+        // BROWSER INFORMATION
+        userAgent() {
+            return getNavigatorValue('userAgent');
+        }
+
+        browserLanguage() {
+            return getNavigatorValue('language');
+        }
+
+        cookies() {
+            return getValue(() =>
+                navigator.cookieEnabled ? 'Yes' : 'No'
+            );
+        }
+
+        vendor() {
+            return getNavigatorValue('vendor');
+        }
+
+        platform() {
+            return getNavigatorValue('platform');
+        }
+
+        javascript() {
+            return 'Yes';
+        }
+
+        // TIME AND DATE
+        year() { return new Date().getFullYear(); }
+        month() { return new Date().getMonth() + 1; }
+        day() { return new Date().getDate(); }
+
+        weekday() {
+            return getValue(() =>
+                new Date().toLocaleDateString(undefined, { weekday: 'long' })
+            );
+        }
+
+        hour() { return new Date().getHours(); }
+        minute() { return new Date().getMinutes(); }
+        second() { return new Date().getSeconds(); }
+
+        timezone() {
+            return getValue(() =>
+                Intl.DateTimeFormat().resolvedOptions().timeZone
+            );
+        }
+
+        utcOffset() {
+            return new Date().getTimezoneOffset();
+        }
+
+        // DISPLAY INFORMATION
+        availableWidth() {
+            return getValue(() => screen.availWidth);
+        }
+
+        availableHeight() {
+            return getValue(() => screen.availHeight);
+        }
+
+        windowWidth() {
+            return getValue(() => window.innerWidth);
+        }
+
+        windowHeight() {
+            return getValue(() => window.innerHeight);
+        }
+
+        fullscreen() {
+            return getValue(() =>
+                document.fullscreenElement ? 'Yes' : 'No'
+            );
+        }
+
+        zoom() {
+            return getValue(() => window.devicePixelRatio);
+        }
+
+        // CONNECTION INFORMATION
+        online() {
+            return getValue(() =>
+                navigator.onLine ? 'Online' : 'Offline'
+            );
+        }
+
+        connectionType() {
+            return getValue(() => navigator.connection.type);
+        }
+
+        connectionSpeed() {
+            return getValue(() => navigator.connection.downlink);
+        }
+
+        effectiveType() {
+            return getValue(() => navigator.connection.effectiveType);
         }
     }
 
     Scratch.extensions.register(new InformationAndStuff());
+
 })(Scratch);

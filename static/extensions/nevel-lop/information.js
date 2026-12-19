@@ -18,11 +18,11 @@
         }
     }
 
-    function getNavigatorValue(property) {
-        return getValue(() => navigator[property]);
-    }
-
     class InformationAndStuff {
+        constructor() {
+            this.lastAction = NA;
+        }
+
         getInfo() {
             return {
                 id: 'nevelinformation',
@@ -32,6 +32,7 @@
                 color3: '#304563',
 
                 blocks: [
+
                     // PROJECT INFORMATION
                     { blockType: Scratch.BlockType.LABEL, text: 'Project Information' },
                     { opcode: 'projectName', blockType: Scratch.BlockType.REPORTER, text: 'project name' },
@@ -51,6 +52,8 @@
 
                     // BROWSER INFORMATION
                     { blockType: Scratch.BlockType.LABEL, text: 'Browser Information' },
+                    { opcode: 'browserName', blockType: Scratch.BlockType.REPORTER, text: 'browser name' },
+                    { opcode: 'operatingSystem', blockType: Scratch.BlockType.REPORTER, text: 'operating system' },
                     { opcode: 'userAgent', blockType: Scratch.BlockType.REPORTER, text: 'browser user agent' },
                     { opcode: 'browserLanguage', blockType: Scratch.BlockType.REPORTER, text: 'browser language' },
                     { opcode: 'cookies', blockType: Scratch.BlockType.REPORTER, text: 'cookies enabled?' },
@@ -60,6 +63,8 @@
 
                     // TIME AND DATE
                     { blockType: Scratch.BlockType.LABEL, text: 'Time and Date' },
+                    { opcode: 'currentDate', blockType: Scratch.BlockType.REPORTER, text: 'current date' },
+                    { opcode: 'currentTime', blockType: Scratch.BlockType.REPORTER, text: 'current time' },
                     { opcode: 'year', blockType: Scratch.BlockType.REPORTER, text: 'current year' },
                     { opcode: 'month', blockType: Scratch.BlockType.REPORTER, text: 'current month' },
                     { opcode: 'day', blockType: Scratch.BlockType.REPORTER, text: 'current day' },
@@ -72,25 +77,87 @@
 
                     // DISPLAY INFORMATION
                     { blockType: Scratch.BlockType.LABEL, text: 'Display Information' },
+                    { opcode: 'screenWidth', blockType: Scratch.BlockType.REPORTER, text: 'screen width' },
+                    { opcode: 'screenHeight', blockType: Scratch.BlockType.REPORTER, text: 'screen height' },
                     { opcode: 'availableWidth', blockType: Scratch.BlockType.REPORTER, text: 'available screen width' },
                     { opcode: 'availableHeight', blockType: Scratch.BlockType.REPORTER, text: 'available screen height' },
                     { opcode: 'windowWidth', blockType: Scratch.BlockType.REPORTER, text: 'window width' },
                     { opcode: 'windowHeight', blockType: Scratch.BlockType.REPORTER, text: 'window height' },
                     { opcode: 'fullscreen', blockType: Scratch.BlockType.REPORTER, text: 'fullscreen?' },
-                    { opcode: 'zoom', blockType: Scratch.BlockType.REPORTER, text: 'page zoom approximation' },
+                    { opcode: 'zoom', blockType: Scratch.BlockType.REPORTER, text: 'device pixel ratio (zoom approximation)' },
 
                     // CONNECTION INFORMATION
                     { blockType: Scratch.BlockType.LABEL, text: 'Connection Information' },
-                    { opcode: 'online', blockType: Scratch.BlockType.REPORTER, text: 'browser online?' },
+                    { opcode: 'online', blockType: Scratch.BlockType.REPORTER, text: 'browser online status' },
                     { opcode: 'connectionType', blockType: Scratch.BlockType.REPORTER, text: 'connection type' },
                     { opcode: 'connectionSpeed', blockType: Scratch.BlockType.REPORTER, text: 'estimated download speed (Mbps)' },
-                    { opcode: 'effectiveType', blockType: Scratch.BlockType.REPORTER, text: 'effective connection type' }
+                    { opcode: 'effectiveType', blockType: Scratch.BlockType.REPORTER, text: 'effective connection type' },
+
+                    // ACTIONS
+                    { blockType: Scratch.BlockType.LABEL, text: 'Actions' },
+                    {
+                        opcode: 'openWebsite',
+                        blockType: Scratch.BlockType.COMMAND,
+                        text: 'open website [URL]',
+                        arguments: {
+                            URL: {
+                                type: Scratch.ArgumentType.STRING,
+                                defaultValue: 'https://example.com'
+                            }
+                        }
+                    },
+                    {
+                        opcode: 'copyText',
+                        blockType: Scratch.BlockType.COMMAND,
+                        text: 'copy [TEXT] to clipboard',
+                        arguments: {
+                            TEXT: {
+                                type: Scratch.ArgumentType.STRING,
+                                defaultValue: 'Hello!'
+                            }
+                        }
+                    },
+                    {
+                        opcode: 'requestFullscreen',
+                        blockType: Scratch.BlockType.COMMAND,
+                        text: 'request fullscreen'
+                    },
+                    {
+                        opcode: 'refreshInformation',
+                        blockType: Scratch.BlockType.COMMAND,
+                        text: 'refresh information'
+                    },
+                    {
+                        opcode: 'exitFullscreen',
+                        blockType: Scratch.BlockType.COMMAND,
+                        text: 'exit fullscreen'
+                    },
+                    {
+                        opcode: 'actionStatus',
+                        blockType: Scratch.BlockType.REPORTER,
+                        text: 'last action status'
+                    },
+
+                    // CONNECTION EVENTS
+                    { blockType: Scratch.BlockType.LABEL, text: 'Connection Events' },
+                    {
+                        opcode: 'whenOnline',
+                        blockType: Scratch.BlockType.HAT,
+                        text: 'when browser goes online',
+                        isEdgeActivated: true
+                    },
+                    {
+                        opcode: 'whenOffline',
+                        blockType: Scratch.BlockType.HAT,
+                        text: 'when browser goes offline',
+                        isEdgeActivated: true
+                    }
                 ]
             };
         }
 
         // PROJECT INFORMATION
-        // These require a verified PenguinMod project API.
+        // Requires PenguinMod-specific project APIs.
         projectName() { return NA; }
         projectSize() { return NA; }
         projectRuntime() { return NA; }
@@ -112,7 +179,7 @@
         }
 
         cpuCores() {
-            return getNavigatorValue('hardwareConcurrency');
+            return getValue(() => navigator.hardwareConcurrency);
         }
 
         deviceMemory() {
@@ -131,12 +198,36 @@
         }
 
         // BROWSER INFORMATION
+        browserName() {
+            const ua = navigator.userAgent;
+
+            if (ua.includes('Edg/')) return 'Microsoft Edge';
+            if (ua.includes('OPR/')) return 'Opera';
+            if (ua.includes('Firefox/')) return 'Firefox';
+            if (ua.includes('Chrome/')) return 'Google Chrome';
+            if (ua.includes('Safari/')) return 'Safari';
+
+            return NA;
+        }
+
+        operatingSystem() {
+            const ua = navigator.userAgent;
+
+            if (/Windows NT/i.test(ua)) return 'Windows';
+            if (/Android/i.test(ua)) return 'Android';
+            if (/iPhone|iPad|iPod/i.test(ua)) return 'iOS';
+            if (/Mac OS X/i.test(ua)) return 'macOS';
+            if (/Linux/i.test(ua)) return 'Linux';
+
+            return NA;
+        }
+
         userAgent() {
-            return getNavigatorValue('userAgent');
+            return getValue(() => navigator.userAgent);
         }
 
         browserLanguage() {
-            return getNavigatorValue('language');
+            return getValue(() => navigator.language);
         }
 
         cookies() {
@@ -146,11 +237,11 @@
         }
 
         vendor() {
-            return getNavigatorValue('vendor');
+            return getValue(() => navigator.vendor);
         }
 
         platform() {
-            return getNavigatorValue('platform');
+            return getValue(() => navigator.platform);
         }
 
         javascript() {
@@ -158,13 +249,23 @@
         }
 
         // TIME AND DATE
+        currentDate() {
+            return getValue(() => new Date().toLocaleDateString());
+        }
+
+        currentTime() {
+            return getValue(() => new Date().toLocaleTimeString());
+        }
+
         year() { return new Date().getFullYear(); }
         month() { return new Date().getMonth() + 1; }
         day() { return new Date().getDate(); }
 
         weekday() {
             return getValue(() =>
-                new Date().toLocaleDateString(undefined, { weekday: 'long' })
+                new Date().toLocaleDateString(undefined, {
+                    weekday: 'long'
+                })
             );
         }
 
@@ -183,6 +284,14 @@
         }
 
         // DISPLAY INFORMATION
+        screenWidth() {
+            return getValue(() => screen.width);
+        }
+
+        screenHeight() {
+            return getValue(() => screen.height);
+        }
+
         availableWidth() {
             return getValue(() => screen.availWidth);
         }
@@ -226,6 +335,94 @@
 
         effectiveType() {
             return getValue(() => navigator.connection.effectiveType);
+        }
+
+        // ACTION STATUS
+        actionStatus() {
+            return this.lastAction;
+        }
+
+        // OPEN WEBSITE
+        openWebsite(args) {
+            try {
+                const url = new URL(args.URL);
+
+                if (!['https:', 'http:'].includes(url.protocol)) {
+                    this.lastAction = 'Invalid URL';
+                    return;
+                }
+
+                const opened = window.open(url.href, '_blank');
+
+                if (opened) {
+                    opened.opener = null;
+                    this.lastAction = 'Website opened';
+                } else {
+                    this.lastAction = 'Popup blocked or unavailable';
+                }
+            } catch (error) {
+                this.lastAction = 'Invalid URL';
+            }
+        }
+
+        // COPY TEXT
+        async copyText(args) {
+            try {
+                if (!navigator.clipboard?.writeText) {
+                    this.lastAction = NA;
+                    return;
+                }
+
+                await navigator.clipboard.writeText(String(args.TEXT));
+                this.lastAction = 'Copied';
+            } catch (error) {
+                this.lastAction = 'Permission denied or unavailable';
+            }
+        }
+
+        // REQUEST FULLSCREEN
+        async requestFullscreen() {
+            try {
+                if (!document.documentElement.requestFullscreen) {
+                    this.lastAction = NA;
+                    return;
+                }
+
+                await document.documentElement.requestFullscreen();
+                this.lastAction = 'Fullscreen enabled';
+            } catch (error) {
+                this.lastAction = 'Permission denied or unavailable';
+            }
+        }
+
+        // EXIT FULLSCREEN
+        async exitFullscreen() {
+            try {
+                if (!document.exitFullscreen) {
+                    this.lastAction = NA;
+                    return;
+                }
+
+                await document.exitFullscreen();
+                this.lastAction = 'Fullscreen exited';
+            } catch (error) {
+                this.lastAction = 'Permission denied or unavailable';
+            }
+        }
+
+        // REFRESH INFORMATION
+        refreshInformation() {
+            // Information is read live, so no cache needs clearing.
+            this.lastAction = 'Information refreshed';
+        }
+
+        // CONNECTION EVENTS
+        whenOnline() {
+            return navigator.onLine;
+        }
+
+        whenOffline() {
+            return !navigator.onLine;
         }
     }
 

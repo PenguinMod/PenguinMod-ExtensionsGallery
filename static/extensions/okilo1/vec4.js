@@ -3,7 +3,7 @@
 	class vec4 {
 		getInfo() {
 			return {
-				"id": "Vec4",
+				"id": "okilo1_Vec4",
 				"name": "Vec4",
 				"color1": "#7f00ff",
 				"color2": "#2a00aa",

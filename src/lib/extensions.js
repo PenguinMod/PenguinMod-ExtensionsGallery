@@ -660,7 +660,8 @@ export default [
         description: "An extension for retrieving information from your project, device, browser, and more.",
         code: "nevel-lop/Information and Stuff.js",
         banner: "nevel-lop/Information and Stuff.svg",
-        creator: "Nevel",
+        creator: "Nevel-lop",
+        creatorAlias: "Nevel",
         isGitHub: true,
     },
     /*{

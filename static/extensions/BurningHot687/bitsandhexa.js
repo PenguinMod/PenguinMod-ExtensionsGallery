@@ -813,17 +813,21 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     }
 
     charToBit(args) {
-      if (args.ENCODE == "UTF-16")
-        return args.CHAR.charCodeAt(args.NUM).toString();
-      if (args.ENCODE == "Unicode")
-        return args.CHAR.codePointAt(args.NUM).toString();
+      switch (args.ENCODE) {
+        case "UTF-16":
+          return args.CHAR.charCodeAt(args.NUM).toString();
+        case "Unicode":
+          return args.CHAR.codePointAt(args.NUM).toString();
+      }
     }
 
     bitToChar(args) {
-      if (args.ENCODE == "UTF-16")
-        return String.fromCharCode(parseInt(args.NUM));
-      if (args.ENCODE == "Unicode")
-        return String.fromCodePoint(parseInt(args.NUM));
+      switch (args.ENCODE) {
+        case "UTF-16":
+          return String.fromCharCode(parseInt(args.NUM));
+        case "Unicode":
+          return String.fromCodePoint(parseInt(args.NUM));
+      }
     }
 
     stringToBitArray(args) {

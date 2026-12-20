@@ -1,7 +1,6 @@
 (function (Scratch) {
     'use strict';
 
-    
     const NA = null;
 
     function getValue(callback) {
@@ -14,15 +13,34 @@
     }
 
     class InformationAndStuff {
+        constructor() {
+            // Track the last known state so hats only fire on real transitions.
+            this.lastOnlineState = navigator.onLine;
+
+            window.addEventListener('online', () => {
+                if (!this.lastOnlineState) {
+                    this.lastOnlineState = true;
+                    Scratch.vm.runtime.startHats('nevelinformation_whenOnline');
+                }
+            });
+
+            window.addEventListener('offline', () => {
+                if (this.lastOnlineState) {
+                    this.lastOnlineState = false;
+                    Scratch.vm.runtime.startHats('nevelinformation_whenOffline');
+                }
+            });
+        }
+
         getInfo() {
             return {
                 id: 'nevelinformation',
                 name: 'Information and Stuff',
-                menuIconURI: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjgiIGhlaWdodD0iMTI4IiB2aWV3Qm94PSIwIDAgMTI4IDEyOCI+CjxyZWN0IHdpZHRoPSIxMjgiIGhlaWdodD0iMTI4IiByeD0iMjIiIGZpbGw9IiM1MjZCOTEiLz4KPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iMzgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSIxMCIvPgo8Y2lyY2xlIGN4PSI2NCIgY3k9IjQyIiByPSI2IiBmaWxsPSIjZmZmIi8+CjxwYXRoIGQ9Ik02NCA1N3YzMCIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjEwIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KPC9zdmc+',
                 color1: '#526B91',
                 color2: '#405779',
                 color3: '#304563',
-
+                menuIconURI: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAACXBIWXMAAA7DAAAOwwHHb6hkAAAAGXRFWHRTb2Z0d2FyZQB3d3cuaW5rc2NhcGUub3Jnm+48GgAAA/5JREFUWIW1l39o1GUcx1+fZ3fux9mdjpQNEjIYhoW12ZYmjtwKm64pNUbRDzIC4ZabIoz6Z4QFNhJxG7t+kBhEv84lWbaK2MRAJkU6V4iw0MlmzrS53e12+3Hf79Mf22637bb7fo/1/uv7fD7P53m/uHu+n+f5itYaK9pW1ehO17oUzRbgIeBeYNlkegDoFpEOU+s2Izzy/cmjNUEr60oigApv/ZqIkhqB54F0S7QwjOYLcVDXXF/VlRRA2e6PMpzO0QOgqwGHRePZGtfoI56Qp/bYsVdGLAOUVzfkaJMTaB5M0nimNOeImM98/eHeGwkByqsac7WpfwJWLIr5tHrF1NubfdWd8wKUVzfkaIOz/4N5FIJxsyD2l4gC7Nr1SVrAFTjHxA5PqIz0Jex8Yj1LnA5Otp7nzmDIEoEIvyunsdl/eF8YQE0lAq7gO1bNAXY/V8SzW/N5uiiX/a+WWC1Da9ZHxtQbU2MFE6/a5G63rFVZmdPP2ZkLzJwrQfZXVPqyogARJTXYfNVOne7ANE20hm9bL9gCAFyGRGoBpGRPgzvd1DeADLurLPe4cKQobvVbanqzFYqER7Id6VqX2jFfkXkXhfn3k3W3h+DwCJ2Xe5IFcDkyUrc5Jnt7QonAzicfoaKkgCXO6X9rR3EeLWcucvT4GfsIWooUFnd+RcmjvFj22AzzKRVtWGvfHECzTgGrrcz9+eyfjI6Nx82lpTpRSuwDiL5PAW4rc/sHQ9TWn2B0LDInFxgKY5rWjvVZBB6VeNK0/rp2k6q3PyU4FJ4R7+3rT8J8QgoI2Cm4fSdIzXtfMRAcjsa6rt1M0l4PKuCq3bJ//g1w6OOW6HhpelqS/nJFiUhHMrXL3a7oc9HGtRRvfMD+IqIvKlPrtmQA7onp/yLgfaGYksJ1ttbQQqtyaMcpwNpZGqOVmXNfntcqHqesONfqEiGH6fxB+Zu8Q2i+tAuQluqMG39pxyayVy6Lm4uViHzub/IOKQBxUAfE7zLzqH9wKG5cKcWmvJxE5WMYxrsweRw311d1afQROwBt7ZeIGMaMWG9fPwc/+I7mH39bsFYLh5t9e69AzB3AE/LUBjICmxE2WAHovn6bNw8dpzB/DUoJnZd7OH+p20JHlPYR4a3oKPZSWlHpyzLE+BX0KisQSejvFMMo8L+/7/pUYEYr9jd5+8Q0S4HexfeWHkPUU7HmcwAAmn3VnSlK8oBfFtG8PUWnFHzT+PofszNxDyN/w55b7pB7q0YfIIkeEaMx4GBYscXf5O2Li5bw47TSlzV5gXwZcC04eVoh4DMxzbqp3T6fEgLEgCw11Pj2iSucPAx6Nchkx9EDIFdFcwHhtNKOFn+TN36jmKX/ADQme1w3T8KyAAAAAElFTkSuQmCC',
+                
                 blocks: [
                     // PROJECT INFORMATION
                     { blockType: Scratch.BlockType.LABEL, text: 'Project Information' },
@@ -35,11 +53,10 @@
                     { blockType: Scratch.BlockType.LABEL, text: 'Device Information' },
                     { opcode: 'screenColorDepth', blockType: Scratch.BlockType.REPORTER, text: 'screen color depth' },
                     { opcode: 'pixelRatio', blockType: Scratch.BlockType.REPORTER, text: 'device pixel ratio' },
-                    { opcode: 'touchscreen', blockType: Scratch.BlockType.REPORTER, text: 'touchscreen supported?' },
+                    { opcode: 'touchscreen', blockType: Scratch.BlockType.BOOLEAN, text: 'touchscreen supported?' },
                     { opcode: 'cpuCores', blockType: Scratch.BlockType.REPORTER, text: 'logical CPU cores' },
-                    { opcode: 'deviceMemory', blockType: Scratch.BlockType.REPORTER, text: 'device memory (approx. GB)' },
                     { opcode: 'orientation', blockType: Scratch.BlockType.REPORTER, text: 'screen orientation' },
-                    { opcode: 'mobile', blockType: Scratch.BlockType.REPORTER, text: 'mobile device?' },
+                    { opcode: 'mobile', blockType: Scratch.BlockType.BOOLEAN, text: 'mobile device?' },
 
                     // BROWSER INFORMATION
                     { blockType: Scratch.BlockType.LABEL, text: 'Browser Information' },
@@ -47,10 +64,10 @@
                     { opcode: 'operatingSystem', blockType: Scratch.BlockType.REPORTER, text: 'operating system' },
                     { opcode: 'userAgent', blockType: Scratch.BlockType.REPORTER, text: 'browser user agent' },
                     { opcode: 'browserLanguage', blockType: Scratch.BlockType.REPORTER, text: 'browser language' },
-                    { opcode: 'cookies', blockType: Scratch.BlockType.REPORTER, text: 'cookies enabled?' },
+                    { opcode: 'cookies', blockType: Scratch.BlockType.BOOLEAN, text: 'cookies enabled?' },
                     { opcode: 'vendor', blockType: Scratch.BlockType.REPORTER, text: 'browser vendor' },
                     { opcode: 'platform', blockType: Scratch.BlockType.REPORTER, text: 'browser platform' },
-                    { opcode: 'javascript', blockType: Scratch.BlockType.REPORTER, text: 'JavaScript enabled?' },
+                    { opcode: 'javascript', blockType: Scratch.BlockType.BOOLEAN, text: 'JavaScript enabled?' },
 
                     // DISPLAY INFORMATION
                     { blockType: Scratch.BlockType.LABEL, text: 'Display Information' },
@@ -60,15 +77,11 @@
                     { opcode: 'availableHeight', blockType: Scratch.BlockType.REPORTER, text: 'available screen height' },
                     { opcode: 'windowWidth', blockType: Scratch.BlockType.REPORTER, text: 'window width' },
                     { opcode: 'windowHeight', blockType: Scratch.BlockType.REPORTER, text: 'window height' },
-                    { opcode: 'fullscreen', blockType: Scratch.BlockType.REPORTER, text: 'fullscreen?' },
-                    { opcode: 'zoom', blockType: Scratch.BlockType.REPORTER, text: 'device pixel ratio (zoom approximation)' },
+                    { opcode: 'fullscreen', blockType: Scratch.BlockType.BOOLEAN, text: 'fullscreen?' },
 
                     // CONNECTION INFORMATION
                     { blockType: Scratch.BlockType.LABEL, text: 'Connection Information' },
                     { opcode: 'online', blockType: Scratch.BlockType.REPORTER, text: 'browser online status' },
-                    { opcode: 'connectionType', blockType: Scratch.BlockType.REPORTER, text: 'connection type' },
-                    { opcode: 'connectionSpeed', blockType: Scratch.BlockType.REPORTER, text: 'estimated download speed (Mbps)' },
-                    { opcode: 'effectiveType', blockType: Scratch.BlockType.REPORTER, text: 'effective connection type' },
 
                     // CONNECTION EVENTS
                     { blockType: Scratch.BlockType.LABEL, text: 'Connection Events' },
@@ -104,15 +117,11 @@
         }
 
         touchscreen() {
-            return getValue(() => navigator.maxTouchPoints > 0 ? 'Yes' : 'No');
+            return getValue(() => navigator.maxTouchPoints > 0);
         }
 
         cpuCores() {
             return getValue(() => navigator.hardwareConcurrency);
-        }
-
-        deviceMemory() {
-            return getValue(() => navigator.deviceMemory);
         }
 
         orientation() {
@@ -121,7 +130,7 @@
 
         mobile() {
             return getValue(() =>
-                /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ? 'Yes' : 'No'
+                /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
             );
         }
 
@@ -155,7 +164,7 @@
         }
 
         cookies() {
-            return getValue(() => navigator.cookieEnabled ? 'Yes' : 'No');
+            return getValue(() => navigator.cookieEnabled);
         }
 
         vendor() {
@@ -167,7 +176,7 @@
         }
 
         javascript() {
-            return 'Yes';
+            return true;
         }
 
         // DISPLAY INFORMATION
@@ -196,11 +205,7 @@
         }
 
         fullscreen() {
-            return getValue(() => document.fullscreenElement ? 'Yes' : 'No');
-        }
-
-        zoom() {
-            return getValue(() => window.devicePixelRatio);
+            return getValue(() => Boolean(document.fullscreenElement));
         }
 
         // CONNECTION INFORMATION
@@ -208,25 +213,13 @@
             return getValue(() => navigator.onLine ? 'Online' : 'Offline');
         }
 
-        connectionType() {
-            return getValue(() => navigator.connection?.type);
-        }
-
-        connectionSpeed() {
-            return getValue(() => navigator.connection?.downlink);
-        }
-
-        effectiveType() {
-            return getValue(() => navigator.connection?.effectiveType);
-        }
-
-        // CONNECTION EVENTS
+        // The hats are started by the online/offline event listeners above.
         whenOnline() {
-            return navigator.onLine;
+            return false;
         }
 
         whenOffline() {
-            return !navigator.onLine;
+            return false;
         }
     }
 

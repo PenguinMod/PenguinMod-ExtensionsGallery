@@ -19,7 +19,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
   const extraFeaturesOn = Scratch.extensions.isPenguinMod;
 
-  // yo thanks PackGod, or jwlong or whatever you like to call yourself
+  // Thanks to jwklong for helping me add array functionality
   let jwArray = {
     Type: class {},
     Block: {},

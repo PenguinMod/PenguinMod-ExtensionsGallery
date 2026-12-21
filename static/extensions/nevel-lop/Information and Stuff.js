@@ -89,13 +89,13 @@
                         opcode: 'whenOnline',
                         blockType: Scratch.BlockType.HAT,
                         text: 'when browser goes online',
-                        isEdgeActivated: true
+                        isEdgeActivated: false
                     },
                     {
                         opcode: 'whenOffline',
                         blockType: Scratch.BlockType.HAT,
                         text: 'when browser goes offline',
-                        isEdgeActivated: true
+                        isEdgeActivated: false
                     }
                 ]
             };
@@ -209,9 +209,9 @@
         }
 
         // CONNECTION INFORMATION
-        online() {
-            return getValue(() => navigator.onLine ? 'Online' : 'Offline');
-        }
+       online() {
+    return navigator.onLine;
+}
 
         // The hats are started by the online/offline event listeners above.
         whenOnline() {

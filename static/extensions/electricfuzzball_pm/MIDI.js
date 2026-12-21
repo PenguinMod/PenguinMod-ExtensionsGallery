@@ -1,5 +1,5 @@
 /* global Scratch, jwArray */
-// added patch reporter, is a drum? and a thingy velocity 0 thingy whatever the hell
+// added event mapping stuff
 
 let jwArray = {
     Type: class {},
@@ -29,22 +29,25 @@ class MIDI {
         this.lastNotePressed = null;
         this.notePressedFlag = false;
         this.specificNotePressedFlags = {};
-        
+
         this.lastNoteReleased = null;
         this.noteReleasedFlag = false;
+
+        // mapping states
+        this.noteToEvent = new Map();
+        this.eventTriggeredFlags = {};
 
         this.notePressTimes = new Map();
         this.lastNNotes = [];
 
         this.pitchBend = 0;
         this.modWheel = 0;
-        
 
-        this.joystickX = 64; 
-        this.joystickY = 64; 
+        this.joystickX = 64;
+        this.joystickY = 64;
 
         this.lastProgram = 0; // gm mappings 0 to 127
-        this.channelPrograms = new Array(16).fill(0); // its 0 indexed pleasse dont murder me :3
+        this.channelPrograms = new Array(16).fill(0);
 
         this.sequenceQueue = [];
 
@@ -73,6 +76,24 @@ class MIDI {
                   arguments: { NOTE: { type: Scratch.ArgumentType.NUMBER, defaultValue: 60 },
                                EVENT: { type: Scratch.ArgumentType.STRING, defaultValue: "kick" } } },
 
+                { opcode: "whenEventTriggered", blockType: Scratch.BlockType.HAT, text: "when MIDI event [EVENT] triggered",
+                  arguments: { EVENT: { type: Scratch.ArgumentType.STRING, defaultValue: "kick" } } },
+
+                { opcode: "allEvents", blockType: Scratch.BlockType.REPORTER, text: "all existing events", ...jwArray.Block },
+
+                { opcode: "allMappedNotes", blockType: Scratch.BlockType.REPORTER, text: "all event-mapped notes", ...jwArray.Block },
+
+                { opcode: "isNoteMapped", blockType: Scratch.BlockType.BOOLEAN, text: "is note [NOTE] mapped to an event?",
+                  arguments: { NOTE: { type: Scratch.ArgumentType.NUMBER, defaultValue: 60 } } },
+
+                { opcode: "eventNoteMapping", blockType: Scratch.BlockType.REPORTER, text: "event [EVENT] note mapping",
+                  arguments: { EVENT: { type: Scratch.ArgumentType.STRING, defaultValue: "kick" } } },
+
+                { opcode: "deleteEvent", blockType: Scratch.BlockType.COMMAND, text: "delete event [EVENT]",
+                  arguments: { EVENT: { type: Scratch.ArgumentType.STRING, defaultValue: "kick" } } },
+
+                { opcode: "deleteAllEvents", blockType: Scratch.BlockType.COMMAND, text: "delete all events" },
+
                 { opcode: "currentNote", blockType: Scratch.BlockType.REPORTER, text: "current note number" },
                 { opcode: "currentVelocity", blockType: Scratch.BlockType.REPORTER, text: "current note velocity" },
                 { opcode: "currentChannel", blockType: Scratch.BlockType.REPORTER, text: "current channel" },
@@ -93,14 +114,14 @@ class MIDI {
                   arguments: { NOTE: { type: Scratch.ArgumentType.NUMBER, defaultValue: 60 } } },
 
                 { opcode: "whenNotePressed", blockType: Scratch.BlockType.HAT, text: "when MIDI note pressed" },
-                
+
                 { opcode: "whenNoteReleased", blockType: Scratch.BlockType.HAT, text: "when MIDI note released" },
                 { opcode: "whenSpecificNotePressed", blockType: Scratch.BlockType.HAT, text: "when note [NOTE] pressed",
                   arguments: { NOTE: { type: Scratch.ArgumentType.NUMBER, defaultValue: 60 } } },
 
                 { opcode: "getPitchBend", blockType: Scratch.BlockType.REPORTER, text: "pitch bend" },
                 { opcode: "getModWheel", blockType: Scratch.BlockType.REPORTER, text: "mod wheel" },
-                
+
                 { opcode: "getJoystickX", blockType: Scratch.BlockType.REPORTER, text: "joystick tilt x" },
                 { opcode: "getJoystickY", blockType: Scratch.BlockType.REPORTER, text: "joystick tilt y" },
 
@@ -150,7 +171,7 @@ class MIDI {
         this.lastChannel = -1;
         this.lastPad = "";
         this.lastPadVelocity = 0;
-        this.joystickX = 64; 
+        this.joystickX = 64;
         this.joystickY = 64;
         this.updateVisualizer();
     }
@@ -166,7 +187,7 @@ class MIDI {
         const PITCH_BEND = 0xE0;
 
         const command = status & 0xf0;
-        const channel = (status & 0x0f) + 1; // but this one is 1 indexed?????? idfk lmao
+        const channel = (status & 0x0f) + 1;
 
         if (command === CONTROL_CHANGE) {
             if (note === 2) this.joystickX = velocity;
@@ -198,6 +219,11 @@ class MIDI {
             this.sequenceQueue.push(note);
             if (this.sequenceQueue.length > 20) this.sequenceQueue.shift();
 
+            const mappedEvent = this.noteToEvent.get(Number(note));
+            if (mappedEvent) {
+                this.eventTriggeredFlags[mappedEvent] = true;
+            }
+
             if (isPad) this._padOn(channel, note, velocity);
             else this._noteOn(channel, note, velocity);
         }
@@ -217,14 +243,13 @@ class MIDI {
     getJoystickX() { return this.joystickX; }
     getJoystickY() { return this.joystickY; }
 
-    currentInstrument() { 
-        return this.lastProgram; 
+    currentInstrument() {
+        return this.lastProgram;
     }
 
     isDrumInstrument() {
-
         if (this.lastChannel === 10) return true;
-        
+
         const activeProg = this.lastChannel > 0 ? this.channelPrograms[this.lastChannel - 1] : this.lastProgram;
         return activeProg >= 112 && activeProg <= 119;
     }
@@ -260,6 +285,52 @@ class MIDI {
             return true;
         }
         return false;
+    }
+
+    whenEventTriggered(args) {
+        const eventName = String(args.EVENT);
+        if (this.eventTriggeredFlags[eventName]) {
+            this.eventTriggeredFlags[eventName] = false;
+            return true;
+        }
+        return false;
+    }
+
+    allEvents() {
+        return new jwArray.Type(Array.from(new Set(this.noteToEvent.values())));
+    }
+
+    allMappedNotes() {
+        return new jwArray.Type(Array.from(this.noteToEvent.keys()));
+    }
+
+    isNoteMapped(args) {
+        return this.noteToEvent.has(Number(args.NOTE));
+    }
+
+    eventNoteMapping(args) {
+        const eventName = String(args.EVENT);
+        for (const [note, mappedEvent] of this.noteToEvent.entries()) {
+            if (mappedEvent === eventName) {
+                return note;
+            }
+        }
+        return "";
+    }
+
+    deleteEvent(args) {
+        const eventName = String(args.EVENT);
+        for (const [note, mappedEvent] of this.noteToEvent.entries()) {
+            if (mappedEvent === eventName) {
+                this.noteToEvent.delete(note);
+            }
+        }
+        delete this.eventTriggeredFlags[eventName];
+    }
+
+    deleteAllEvents() {
+        this.noteToEvent.clear();
+        this.eventTriggeredFlags = {};
     }
 
     lastNNotesPressed(args) { return new jwArray.Type(this.lastNNotes.slice(-args.N)); }
@@ -299,7 +370,12 @@ class MIDI {
     notesOnChannel(args){ const arr=[]; const channel=args.CHANNEL; if(this.activeNotes.has(channel)) arr.push(...this.activeNotes.get(channel).keys()); if(this.activePads.has(channel)) arr.push(...this.activePads.get(channel).keys()); return new jwArray.Type(arr); }
     noteNumberToName(args){ const noteNumber=args.NOTE; if(!Number.isInteger(noteNumber)||noteNumber<0||noteNumber>127) return ""; const names=["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"]; const octave=Math.floor(noteNumber/12)-1; return names[noteNumber%12]+octave; }
 
-    setNote(args){ console.log(`Map note ${args.NOTE} → ${args.EVENT}`); }
+    setNote(args){
+        const note = Number(args.NOTE);
+        const eventName = String(args.EVENT);
+        this.noteToEvent.set(note, eventName);
+        console.log(`note ${note} mapped to ${eventName}`);
+    }
 
     showVisualizer(){ if(this.visualizerEl)return; this.visualizerEl=document.createElement("div"); this.visualizerEl.style.position="fixed"; this.visualizerEl.style.top="50px"; this.visualizerEl.style.left="50px"; this.visualizerEl.style.background="#222"; this.visualizerEl.style.color="#fff"; this.visualizerEl.style.padding="10px"; this.visualizerEl.style.borderRadius="8px"; this.visualizerEl.style.fontFamily="monospace"; this.visualizerEl.style.zIndex=9999; this.visualizerEl.style.cursor="move"; this.visualizerEl.innerText="Notes: []"; document.body.appendChild(this.visualizerEl); let dragging=false; let offsetX=0; let offsetY=0; this.visualizerEl.addEventListener("mousedown",(e)=>{dragging=true; offsetX=e.clientX-this.visualizerEl.offsetLeft; offsetY=e.clientY-this.visualizerEl.offsetTop;}); document.addEventListener("mousemove",(e)=>{if(!dragging)return; this.visualizerEl.style.left=e.clientX-offsetX+"px"; this.visualizerEl.style.top=e.clientY-offsetY+"px";}); document.addEventListener("mouseup",()=>dragging=false); this.updateVisualizer(); }
     hideVisualizer(){ if(this.visualizerEl){document.body.removeChild(this.visualizerEl); this.visualizerEl=null;} }
@@ -307,4 +383,7 @@ class MIDI {
 }
 
 Scratch.extensions.register(new MIDI());
-//meowwwww *paws at ddededodediamante*
+
+// note:
+// i still have no clue if the patch blocks even work
+// i use an mpk mini and it doesnt do that

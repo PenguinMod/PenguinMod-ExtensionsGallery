@@ -680,7 +680,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
     openExtraBitwise() {
       extOpen = !extOpen;
-      Scratch.vm.runtime.requestToolboxExtensionsUpdate();
+      Scratch.vm.extensionManager.refreshBlocks("burninghot687bitwisewhexa");
     }
 
     bitwiseDocumentationButton() {

@@ -91,7 +91,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
       if (extraFeaturesOn && Scratch.vm) {
         const refreshOnJwArray = (ext) => {
           if ((ext && ext.id === "jwArray") || ext === "jwArray") {
-            Scratch.vm.runtime.requestToolboxExtensionsUpdate();
+            Scratch.vm.extensionManager.refreshBlocks("burninghot687bitwisewhexa");
           }
         };
         Scratch.vm.on("EXTENSION_ADDED", refreshOnJwArray);

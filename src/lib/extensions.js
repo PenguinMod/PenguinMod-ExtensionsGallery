@@ -655,6 +655,15 @@ export default [
         documentation: "WebAssembly",
         unstableReason: "Contains WebAssembly features that are not yet supported in all browsers.",
     },
+    {
+    name: "LaTeX",
+    description: "Render mathematical formulas using LaTeX (powered by KaTeX) and export them as SVG or PNG.",
+    code: "umi-win/latex_katex.js",
+    banner: "umi-win/latex_katex.png",
+    creator: "umi-win",
+    isGitHub: true,
+    tags: ["math", "graphics"]
+    },
     /*{
         name: "PenguinAI",
         description: "Talk to AI! Use Models like DALL-E-3, GPT, LLama, Claude, and more!",

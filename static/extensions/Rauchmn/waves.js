@@ -1,3 +1,8 @@
+// Name: Waves
+// ID: waves
+// Description: Add sine, cosine, and cosecant waves!
+// By: Rauchmn <https://github.com/Rauchmn/>
+// License: MPL-2.0
 class Waves {
   getInfo() {
     return {

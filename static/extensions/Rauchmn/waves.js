@@ -1,15 +1,20 @@
 // Name: Waves
 // ID: waves
-// Description: Add sine, cosine, and cosecant waves!
+// Description: Play with sine, cosine, and cosecant waves!
 // By: Rauchmn <https://github.com/Rauchmn/>
 // License: LGPL-2.0
-class Waves {
+// Scratch uses degrees, while JavaScript uses radians.
+class waves {
   getInfo() {
     return {
       id: 'waves',
       name: 'Waves',
       color1: '#59c059',
       blocks: [
+        {
+          blockType: Scratch.BlockType.LABEL,
+          text: 'This extension uses milliseconds for waves!'
+        }
         {
           opcode: 'sine',
           blockType: Scratch.BlockType.REPORTER,
@@ -56,4 +61,4 @@ class Waves {
   }
 }
 
-Scratch.extensions.register(new Waves());
+Scratch.extensions.register(new waves());

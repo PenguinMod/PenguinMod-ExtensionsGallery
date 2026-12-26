@@ -1,4 +1,6 @@
 (function (Scratch) {
+  // This extension is made in JavaScript.
+  
   // Uses strictly.
   "use strict";
 

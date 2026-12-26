@@ -655,6 +655,14 @@ export default [
         documentation: "WebAssembly",
         unstableReason: "Contains WebAssembly features that are not yet supported in all browsers.",
     },
+    {
+        name: "Poop Extension",
+        description: "Blocks related to poop & pooie.",
+        code: "ddededodediamante/poopExtension.js",
+        banner: "ddededodediamante/poopExtension.svg",
+        creator: "ddededodediamante",
+        isGitHub: true
+    },
     /*{
         name: "PenguinAI",
         description: "Talk to AI! Use Models like DALL-E-3, GPT, LLama, Claude, and more!",

@@ -60,12 +60,63 @@ function seededRandom(seed, min, max) {
   return Math.floor(min + normalized * (max - min + 1));
 }
 
+function trueRandom(min, max) {
+  return fetch(`https://www.random.org/integers/?num=1&min=${min}&max=${max}&col=1&base=10&format=plain&rnd=new`)
+      .then((response) => {
+        return response.text()
+      })
+      .then((number) => Scratch.Cast.toNumber(number.trim()))
+      .catch((error) => {
+        console.error(error);
+        return Infinity;
+      });
+}
+
 function UUID() {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
     var r = (Math.random() * 16) | 0,
         v = c == 'x' ? r : (r & 0x3) | 0x8;
     return v.toString(16);
   });
+}
+
+/**
+ * @template {T}
+ * @param {T|Promise<T>} input
+ * @returns {T}
+ */
+async function get_or_await(input) {
+  if (input instanceof Promise)
+    return await input;
+  return input;
+}
+
+/**
+ * A sufficiently uniform, no paramter, random number generator
+ *
+ * Strictly returns a number *between* 0 and 100.
+ * @callback StandardRNG
+ * @returns {number|Promise<number>}
+ */
+
+/**
+ * @param {number} mean - the peak of the distribution
+ * @param {number} deviation - the standard deviation of the distribution
+ * @param {StandardRNG} generator - a sufficiently uniform random number generator
+ * @returns {number}
+ */
+async function gaussian_random(mean, deviation, generator) {
+  const new_gen = async function () { return await get_or_await(generator()) / 100 };
+  var dev_sign = (await new_gen()) > 0.5 ? -1 : 1;
+  var U, S;
+  do {
+    U = await new_gen();
+    var V = await new_gen();
+    S = U*U+V*V;
+    if (V === U && S >= 1)
+      throw "This generator isn't uniform enough. Rejecting to prevent infinite loop.";
+  } while (S >= 1);
+  return Math.floor(mean + dev_sign * deviation * U * Math.sqrt(-2 * Math.log(S) / S));
 }
 
 class RandomUtils {
@@ -209,6 +260,25 @@ class RandomUtils {
              }
            }
         },
+        {
+          opcode: 'gausrnd',
+          blockType: Scratch.BlockType.REPORTER,
+          text: 'random normally distributed number with mean [MU] and standard deviation [SIG] using method [RND]',
+          arguments: {
+            MU: {
+              type: Scratch.ArgumentType.NUMBER,
+              defaultValue: 10,
+            },
+            SIG: {
+              type: Scratch.ArgumentType.NUMBER,
+              defaultValue: 3,
+            },
+            RND: {
+              type: Scratch.ArgumentType.STRING,
+              menu: 'RND_MENU'
+            },
+          }
+        }
       ],
       menus: {
         RND_MENU: {
@@ -229,14 +299,7 @@ class RandomUtils {
 
   truerndnumber(args) {
    if (args.RND == "true random") {
-    return fetch(`https://www.random.org/integers/?num=1&min=${args.MIN}&max=${args.MAX}&col=1&base=10&format=plain&rnd=new`)
-    .then((response) => {
-      return response.text();
-    })
-    .catch((error) => {
-      console.error(error);
-      return 'Infinity';
-    });
+    return trueRandom(args.MIN, args.MAX)
    } else {
      return seededRandom(seed, args.MIN, args.MAX);
    }
@@ -322,6 +385,18 @@ class RandomUtils {
 
   rndstr(args) {
     return randomStr(characters, args.LENGTH)
+  }
+
+  gausrnd(args) {
+    var method;
+    switch (args.RND) {
+      case 'true random':
+        method = trueRandom.bind(null, 0, 100);
+        break;
+      default:
+        method = seededRandom.bind(null, seed, 0, 100);
+    }
+    return gaussian_random(args.MU, args.SIG, method)
   }
 }
 

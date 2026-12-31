@@ -266,7 +266,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           },
         },
         {
-          opcode: "convertToLittleEndian",
+          opcode: "reverseEndianness",
           text: "reverse endianness of [NUM]",
           blockType: Scratch.BlockType.REPORTER,
           disableMonitor: true,
@@ -847,8 +847,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
       return computeValue;
     }
 
-    // To be clear, this simply reverses the endianness, not really just little endian
-    convertToLittleEndian(args) {
+    reverseEndianness(args) {
       const view = new DataView(new ArrayBuffer(4));
       view.setInt32(0, parseInt(args.NUM), true);
       return view.getInt32(0, false);

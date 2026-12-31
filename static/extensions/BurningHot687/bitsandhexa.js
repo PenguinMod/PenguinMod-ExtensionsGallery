@@ -91,7 +91,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
       if (extraFeaturesOn && Scratch.vm) {
         const refreshOnJwArray = (ext) => {
           if ((ext && ext.id === "jwArray") || ext === "jwArray") {
-            Scratch.vm.extensionManager.refreshBlocks("burninghot687bitwisewhexa");
+            Scratch.vm.extensionManager.refreshBlocks(
+              "burninghot687bitwisewhexa",
+            );
           }
         };
         Scratch.vm.on("EXTENSION_ADDED", refreshOnJwArray);
@@ -102,15 +104,17 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     getInfo() {
       const hasJwArray = Boolean(extraFeaturesOn && vm.jwArray);
       if (hasJwArray) jwArray = vm.jwArray;
-      const extBlockArray = [
+      let extBlockArray = [
         {
           text: "Strings",
           blockType: Scratch.BlockType.LABEL,
+          hideFromPalette: !extOpen,
         },
         {
           opcode: "charToBit",
           text: "character [NUM] of [CHAR] as [ENCODE] code",
           blockType: Scratch.BlockType.REPORTER,
+          hideFromPalette: !extOpen,
           arguments: {
             NUM: {
               type: Scratch.ArgumentType.NUMBER,
@@ -130,6 +134,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           opcode: "bitToChar",
           text: "number [NUM] using [ENCODE] to character",
           blockType: Scratch.BlockType.REPORTER,
+          hideFromPalette: !extOpen,
           arguments: {
             NUM: {
               type: Scratch.ArgumentType.NUMBER,
@@ -141,50 +146,49 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             },
           },
         },
-        ...(hasJwArray
-          ? [
-              {
-                opcode: "stringToBitArray",
-                text: "[STR] to [ENCODE] array",
-                arguments: {
-                  STR: {
-                    type: Scratch.ArgumentType.STRING,
-                    defaultValue: "foo?!",
-                  },
-                  ENCODE: {
-                    type: Scratch.ArgumentType.STRING,
-                    menu: "ENCODING",
-                  },
-                },
-                ...jwArray.Block,
-              },
-            ]
-          : []),
-        ...(hasJwArray
-          ? [
-              {
-                opcode: "bitArrayToString",
-                text: "[ENCODE] array [ARRAY] to string",
-                blockType: Scratch.BlockType.REPORTER,
-                arguments: {
-                  ARRAY: jwArray.Argument,
-                  ENCODE: {
-                    type: Scratch.ArgumentType.STRING,
-                    menu: "ENCODING",
-                  },
-                },
-              },
-            ]
-          : []),
+
+        // =============== ARRAY BLOCKS ===============
+
+        {
+          opcode: "stringToBitArray",
+          text: "[STR] to [ENCODE] array",
+          hideFromPalette: !(extOpen && hasJwArray),
+          arguments: {
+            STR: {
+              type: Scratch.ArgumentType.STRING,
+              defaultValue: "foo?!",
+            },
+            ENCODE: {
+              type: Scratch.ArgumentType.STRING,
+              menu: "ENCODING",
+            },
+          },
+          ...jwArray.Block,
+        },
+        {
+          opcode: "bitArrayToString",
+          text: "[ENCODE] array [ARRAY] to string",
+          blockType: Scratch.BlockType.REPORTER,
+          hideFromPalette: !(extOpen && hasJwArray),
+          arguments: {
+            ARRAY: jwArray.Argument,
+            ENCODE: {
+              type: Scratch.ArgumentType.STRING,
+              menu: "ENCODING",
+            },
+          },
+        },
         "---",
         {
           text: "Constants",
           blockType: Scratch.BlockType.LABEL,
+          hideFromPalette: !extOpen,
         },
         {
           opcode: "bitwiseConstants",
           text: "bitwise constant [CONSTANT]",
           blockType: Scratch.BlockType.REPORTER,
+          hideFromPalette: !extOpen,
           disableMonitor: true,
           arguments: {
             CONSTANT: {
@@ -197,11 +201,13 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         {
           text: "Utilities",
           blockType: Scratch.BlockType.LABEL,
+          hideFromPalette: !extOpen,
         },
         {
           opcode: "getIndexOfString",
           text: "character [NUM] from right of [STR]",
           blockType: Scratch.BlockType.REPORTER,
+          hideFromPalette: !extOpen,
           disableMonitor: true,
           arguments: {
             NUM: {
@@ -217,6 +223,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           opcode: "castNumberType",
           text: "cast [NUM] to [TYPE]",
           blockType: Scratch.BlockType.REPORTER,
+          hideFromPalette: !extOpen,
           disableMonitor: true,
           arguments: {
             NUM: {
@@ -232,11 +239,13 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         {
           text: "Floats and Bytes",
           blockType: Scratch.BlockType.LABEL,
+          hideFromPalette: !extOpen,
         },
         {
           opcode: "convertSingleToBases",
           text: "convert f32 [NUM] to [BASE]",
           blockType: Scratch.BlockType.REPORTER,
+          hideFromPalette: !extOpen,
           disableMonitor: true,
           arguments: {
             NUM: {
@@ -253,6 +262,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           opcode: "convertBasesToSingle",
           text: "convert [NUM] in [BASE] to f32",
           blockType: Scratch.BlockType.REPORTER,
+          hideFromPalette: !extOpen,
           disableMonitor: true,
           arguments: {
             NUM: {
@@ -269,6 +279,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           opcode: "reverseEndianness",
           text: "reverse endianness of [NUM]",
           blockType: Scratch.BlockType.REPORTER,
+          hideFromPalette: !extOpen,
           disableMonitor: true,
           arguments: {
             NUM: {
@@ -637,7 +648,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             text: extOpen ? "Close Extras" : "Open Extras",
             blockType: Scratch.BlockType.BUTTON,
           },
-        ].concat(extOpen ? extBlockArray : []),
+        ].concat(extBlockArray),
         menus: {
           BASES: {
             acceptReporters: false,

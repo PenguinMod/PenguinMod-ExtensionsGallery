@@ -650,7 +650,7 @@ export default [
         creator: "AndrewScripter587",
         creatorAlias: "AndrewGaming587",
         isGitHub: true,
-        tags: ["customtype", "utility", "new", "large", "language"],
+        tags: ["customtype", "utility", "large", "language"],
         unstable: true,
         documentation: "WebAssembly",
         unstableReason: "Contains WebAssembly features that are not yet supported in all browsers.",

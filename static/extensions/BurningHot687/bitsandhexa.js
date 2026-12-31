@@ -284,17 +284,12 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         color1: "#15448f",
         color2: "#0f1f70",
         color3: "#0a094f",
+        docsURI: "https://extensions.penguinmod.com/docs/bitsandhexa",
         menuIconURI: iconCircle,
         blockIconURI: icon,
         isDynamic: true,
 
         blocks: [
-          {
-            opcode: "bitwiseDocumentationButton",
-            text: "Open Documentation",
-            blockType: Scratch.BlockType.BUTTON,
-          },
-          "---",
           {
             text: "Base Conversion",
             blockType: Scratch.BlockType.LABEL,
@@ -681,10 +676,6 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     openExtraBitwise() {
       extOpen = !extOpen;
       Scratch.vm.extensionManager.refreshBlocks("burninghot687bitwisewhexa");
-    }
-
-    bitwiseDocumentationButton() {
-      window.open("https://extensions.penguinmod.com/docs/bitsandhexa");
     }
 
     isNumActuallyBase(args) {

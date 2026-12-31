@@ -8,7 +8,7 @@ Special thanks to SharkPool for helping me find bugs!
 Supports both PenguinMod (fully) and NitroBolt (mostly)
 
 ElectricFuzzball was here.
-- Added Newline and tab crap, as well as escaping with double backslashes
+- Added newline and tab crap, as well as escaping with double backslashes.
 
 Enjoy!! :D
 */
@@ -1427,6 +1427,26 @@ Enjoy!! :D
     return stages;
   }
 
+  const verticalAnchorModes = ["top", "center", "bottom", "line"];
+
+  function getVerticalAnchorOffset(state, layout, fallbackLineHeight) {
+    if (state.verticalAnchor === "top") return 0;
+    if (state.verticalAnchor === "bottom") return layout.totalHeight;
+    const lineCount = layout.lines.length;
+    const line = state.verticalAnchorLine;
+    const index = Math.max(
+      0,
+      Math.min(lineCount - 1, line < 0 ? lineCount + line : line - 1)
+    );
+    if (index === 0)
+      return (lineCount ? layout.lineHeights[0] : fallbackLineHeight) / 2;
+    return (
+      layout.lineVerticalOriginOffset +
+      layout.lineCenterBases[index] +
+      layout.lineVerticalOffsets[index]
+    );
+  }
+
   function defaultState() {
     return {
       rawText: "",
@@ -1442,7 +1462,8 @@ Enjoy!! :D
       cullRegion: null,
       cullBounds: null,
       emojiMode: 1,
-      growDownwardOnly: false,
+      verticalAnchor: "center",
+      verticalAnchorLine: 1,
       letterSpacing: 0,
       lineSpacing: 1.2,
       listingPadding: true,
@@ -1639,10 +1660,13 @@ Enjoy!! :D
           : Scratch.Cast.toBoolean(state.cullOffscreen);
       if (state.emojiMode !== 1 && state.emojiMode !== 2)
         state.emojiMode = defaults.emojiMode;
-      state.growDownwardOnly =
-        state.growDownwardOnly === undefined
-          ? defaults.growDownwardOnly
-          : Scratch.Cast.toBoolean(state.growDownwardOnly);
+      if (!verticalAnchorModes.includes(state.verticalAnchor))
+        state.verticalAnchor = defaults.verticalAnchor;
+      if (
+        !Number.isInteger(state.verticalAnchorLine) ||
+        state.verticalAnchorLine === 0
+      )
+        state.verticalAnchorLine = defaults.verticalAnchorLine;
       state.charStyleOverrides = Object.assign(
         {},
         state.charStyleOverrides || {}
@@ -1816,7 +1840,8 @@ Enjoy!! :D
       maskTiling: state.maskTiling,
       cullOffscreen: state.cullOffscreen,
       emojiMode: state.emojiMode,
-      growDownwardOnly: state.growDownwardOnly,
+      verticalAnchor: state.verticalAnchor,
+      verticalAnchorLine: state.verticalAnchorLine,
       resetCharTransformsOnText: state.resetCharTransformsOnText,
       letterSpacing: state.letterSpacing,
       lineSpacing: state.lineSpacing,
@@ -1881,10 +1906,20 @@ Enjoy!! :D
       state.cullOffscreen = Scratch.Cast.toBoolean(settings.cullOffscreen);
     if (settings.emojiMode === 1 || settings.emojiMode === 2)
       state.emojiMode = settings.emojiMode;
-    if (settings.growDownwardOnly !== undefined)
-      state.growDownwardOnly = Scratch.Cast.toBoolean(
+    if (verticalAnchorModes.includes(settings.verticalAnchor)) {
+      state.verticalAnchor = settings.verticalAnchor;
+    } else if (settings.growDownwardOnly !== undefined) {
+      const growDownwardOnly = Scratch.Cast.toBoolean(
         settings.growDownwardOnly
       );
+      state.verticalAnchor = growDownwardOnly ? "line" : "center";
+      state.verticalAnchorLine = 1;
+    }
+    if (
+      Number.isInteger(settings.verticalAnchorLine) &&
+      settings.verticalAnchorLine !== 0
+    )
+      state.verticalAnchorLine = settings.verticalAnchorLine;
     if (settings.resetCharTransformsOnText !== undefined)
       state.resetCharTransformsOnText = Scratch.Cast.toBoolean(
         settings.resetCharTransformsOnText
@@ -2451,6 +2486,1400 @@ Enjoy!! :D
     return entry;
   }
 
+  function decodeBase64ToBytes(base64) {
+    if (typeof Uint8Array.fromBase64 === "function") {
+      return Uint8Array.fromBase64(base64);
+    }
+    const bin = atob(base64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function classifyFontFormat(url, formatHint) {
+    const hint = (formatHint || "").trim().toLowerCase();
+    if (hint === "truetype" || hint === "ttf") return "ttf";
+    if (hint === "opentype" || hint === "otf") return "otf";
+    if (hint === "woff") return "woff";
+    if (hint === "woff2") return "woff2";
+    const lower = url.toLowerCase();
+    if (lower.startsWith("data:")) {
+      const semi = lower.indexOf(",");
+      const meta = semi !== -1 ? lower.slice(0, semi) : lower.slice(0, 64);
+      if (meta.includes("woff2")) return "woff2";
+      if (meta.includes("woff")) return "woff";
+      if (meta.includes("otf") || meta.includes("opentype") || meta.includes("cff")) return "otf";
+      if (meta.includes("ttf") || meta.includes("truetype")) return "ttf";
+      return "unknown";
+    }
+    const clean = lower.split(/[?#]/)[0];
+    if (clean.endsWith(".woff2")) return "woff2";
+    if (clean.endsWith(".woff")) return "woff";
+    if (clean.endsWith(".otf")) return "otf";
+    if (clean.endsWith(".ttf")) return "ttf";
+    return "unknown";
+  }
+
+  function parseFontSrcCandidates(src) {
+    if (!src) return [];
+    const re =
+      /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)(?:\s*format\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\))?/gi;
+    const list = [];
+    let match;
+    let index = 0;
+    while ((match = re.exec(src)) !== null) {
+      const url =
+        match[1] !== undefined
+          ? match[1]
+          : match[2] !== undefined
+            ? match[2]
+            : match[3] || "";
+      if (!url) continue;
+      const rawFmt =
+        match[4] !== undefined
+          ? match[4]
+          : match[5] !== undefined
+            ? match[5]
+            : match[6] || "";
+      const format = classifyFontFormat(url, rawFmt);
+      const isData = url.slice(0, 5).toLowerCase() === "data:";
+      const tier =
+        format === "ttf" || format === "otf"
+          ? 0
+          : format === "woff"
+            ? 1
+            : format === "unknown"
+              ? 2
+              : 3;
+      list.push({
+        url,
+        format,
+        priority: tier * 2 + (isData ? 0 : 1),
+        index: index++,
+      });
+    }
+    list.sort((a, b) => a.priority - b.priority || a.index - b.index);
+    return list;
+  }
+
+  function parseCssWeightRange(weightStr) {
+    if (!weightStr) return [400, 400];
+    const tokens = String(weightStr).trim().toLowerCase().split(/\s+/);
+    const parseOne = (t) => {
+      if (t === "normal") return 400;
+      if (t === "bold") return 700;
+      const n = Number(t);
+      return Number.isFinite(n) && n > 0 ? n : 400;
+    };
+    if (tokens.length >= 2) {
+      const a = parseOne(tokens[0]);
+      const b = parseOne(tokens[1]);
+      return a <= b ? [a, b] : [b, a];
+    }
+    const w = parseOne(tokens[0]);
+    return [w, w];
+  }
+
+  function normalizeCssFontStyle(styleStr) {
+    const s = String(styleStr || "normal").trim().toLowerCase();
+    if (s.startsWith("italic")) return "italic";
+    if (s.startsWith("oblique")) return "oblique";
+    return "normal";
+  }
+
+  function inflateRawBytes(src, start, end) {
+    const len = end - start;
+    let bytePos = start;
+    let bitBuf = 0;
+    let bitCount = 0;
+    const fillBits = (n) => {
+      while (bitCount < n && bytePos < end) {
+        bitBuf |= src[bytePos++] << bitCount;
+        bitCount += 8;
+      }
+    };
+    const needBits = (n) => {
+      fillBits(n);
+      if (bitCount < n) throw new Error("EOF");
+    };
+    const readBits = (n) => {
+      if (n === 0) return 0;
+      needBits(n);
+      const v = bitBuf & ((1 << n) - 1);
+      bitBuf >>>= n;
+      bitCount -= n;
+      return v;
+    };
+    const buildTree = (lengths, numSyms) => {
+      const blCount = new Int32Array(16);
+      let maxLen = 0;
+      for (let i = 0; i < numSyms; i++) {
+        const l = lengths[i];
+        if (l > 0) {
+          blCount[l]++;
+          if (l > maxLen) maxLen = l;
+        }
+      }
+      if (maxLen === 0) return { maxLen: 0, table: new Int32Array(1), mask: 0 };
+      const nextCode = new Int32Array(16);
+      let code = 0;
+      for (let bits = 1; bits <= maxLen; bits++) {
+        code = (code + blCount[bits - 1]) << 1;
+        nextCode[bits] = code;
+      }
+      const tableSize = 1 << maxLen;
+      const table = new Int32Array(tableSize);
+      table.fill(-1);
+      for (let sym = 0; sym < numSyms; sym++) {
+        const l = lengths[sym];
+        if (l === 0) continue;
+        const c = nextCode[l]++;
+        let rev = 0;
+        for (let b = 0; b < l; b++) rev = (rev << 1) | ((c >>> b) & 1);
+        const step = 1 << l;
+        const val = (sym << 5) | l;
+        for (let idx = rev; idx < tableSize; idx += step) table[idx] = val;
+      }
+      return { maxLen, table, mask: tableSize - 1 };
+    };
+    const decodeSym = (tree) => {
+      fillBits(tree.maxLen);
+      const entry = tree.table[bitBuf & tree.mask];
+      if (entry < 0) throw new Error("BadHuffman");
+      const l = entry & 31;
+      if (l > bitCount) throw new Error("EOF");
+      bitBuf >>>= l;
+      bitCount -= l;
+      return entry >>> 5;
+    };
+    const fixedLit = new Uint8Array(288);
+    for (let i = 0; i <= 143; i++) fixedLit[i] = 8;
+    for (let i = 144; i <= 255; i++) fixedLit[i] = 9;
+    for (let i = 256; i <= 279; i++) fixedLit[i] = 7;
+    for (let i = 280; i <= 287; i++) fixedLit[i] = 8;
+    const fixedDist = new Uint8Array(32).fill(5);
+    const fixedLitTree = buildTree(fixedLit, 288);
+    const fixedDistTree = buildTree(fixedDist, 32);
+    const clOrder = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+    const lenBase = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+    const lenExtra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+    const distBase = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+    const distExtra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+    let out = new Uint8Array(Math.max(256, len * 2));
+    let outPos = 0;
+    const ensureCap = (add) => {
+      if (outPos + add <= out.length) return;
+      const next = new Uint8Array(Math.max(out.length * 2, outPos + add));
+      next.set(out.subarray(0, outPos));
+      out = next;
+    };
+    let bfinal = 0;
+    while (!bfinal) {
+      bfinal = readBits(1);
+      const btype = readBits(2);
+      if (btype === 0) {
+        bitBuf = 0;
+        bitCount = 0;
+        if (bytePos + 4 > end) throw new Error("EOF");
+        const blockLen = src[bytePos] | (src[bytePos + 1] << 8);
+        const nlen = src[bytePos + 2] | (src[bytePos + 3] << 8);
+        bytePos += 4;
+        if ((blockLen ^ 0xFFFF) !== nlen || bytePos + blockLen > end) throw new Error("BadStored");
+        ensureCap(blockLen);
+        out.set(src.subarray(bytePos, bytePos + blockLen), outPos);
+        outPos += blockLen;
+        bytePos += blockLen;
+        continue;
+      }
+      if (btype === 3) throw new Error("BadBtype");
+      let litTree = fixedLitTree;
+      let distTree = fixedDistTree;
+      if (btype === 2) {
+        const hlit = readBits(5) + 257;
+        const hdist = readBits(5) + 1;
+        const hclen = readBits(4) + 4;
+        const clLens = new Uint8Array(19);
+        for (let i = 0; i < hclen; i++) clLens[clOrder[i]] = readBits(3);
+        const clTree = buildTree(clLens, 19);
+        const total = hlit + hdist;
+        const lens = new Uint8Array(total);
+        let idx = 0;
+        while (idx < total) {
+          const sym = decodeSym(clTree);
+          if (sym < 16) {
+            lens[idx++] = sym;
+          } else if (sym === 16) {
+            const rep = 3 + readBits(2);
+            const prev = idx > 0 ? lens[idx - 1] : 0;
+            for (let r = 0; r < rep && idx < total; r++) lens[idx++] = prev;
+          } else if (sym === 17) {
+            const rep = 3 + readBits(3);
+            idx += rep;
+          } else {
+            const rep = 11 + readBits(7);
+            idx += rep;
+          }
+        }
+        litTree = buildTree(lens.subarray(0, hlit), hlit);
+        distTree = buildTree(lens.subarray(hlit), hdist);
+      }
+      while (true) {
+        const sym = decodeSym(litTree);
+        if (sym < 256) {
+          ensureCap(1);
+          out[outPos++] = sym;
+        } else if (sym === 256) {
+          break;
+        } else {
+          const li = sym - 257;
+          const copyLen = lenBase[li] + readBits(lenExtra[li]);
+          const di = decodeSym(distTree);
+          const dist = distBase[di] + readBits(distExtra[di]);
+          ensureCap(copyLen);
+          for (let k = 0; k < copyLen; k++) {
+            out[outPos] = out[outPos - dist];
+            outPos++;
+          }
+        }
+      }
+    }
+    return out.subarray(0, outPos);
+  }
+
+  async function inflateZlibBytes(bytes, expectedSize) {
+    if (bytes.length < 6) return null;
+    if (typeof DecompressionStream === "function" && typeof Blob === "function") {
+      try {
+        const ds = new DecompressionStream("deflate");
+        const buf = await new Response(new Blob([bytes]).stream().pipeThrough(ds)).arrayBuffer();
+        const out = new Uint8Array(buf);
+        if (!expectedSize || out.length === expectedSize) return out;
+      } catch (e) {}
+    }
+    try {
+      const cmf = bytes[0];
+      const flg = bytes[1];
+      if ((cmf & 0x0F) !== 8 || (cmf * 256 + flg) % 31 !== 0) return null;
+      const start = (flg & 0x20) !== 0 ? 6 : 2;
+      const end = bytes.length - 4;
+      if (start >= end) return null;
+      const res = inflateRawBytes(bytes, start, end);
+      if (expectedSize && res.length !== expectedSize) return null;
+      return res;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function decompressBrotliBytes(bytes, maxNeededLength) {
+    const len = bytes.length;
+    let bytePos = 0;
+    let bitBuf = 0;
+    let bitCount = 0;
+    const fillBits = (n) => {
+      while (bitCount < n) {
+        if (bytePos >= len) {
+          bitCount += 8;
+          bytePos++;
+        } else {
+          bitBuf |= bytes[bytePos++] << bitCount;
+          bitCount += 8;
+        }
+      }
+    };
+    const readBits = (n) => {
+      if (n === 0) return 0;
+      fillBits(n);
+      const v = bitBuf & ((1 << n) - 1);
+      bitBuf >>>= n;
+      bitCount -= n;
+      return v;
+    };
+    const peekBits15 = () => {
+      fillBits(15);
+      return bitBuf & 0x7FFF;
+    };
+    const alignByte = () => {
+      const drop = bitCount & 7;
+      bitBuf >>>= drop;
+      bitCount -= drop;
+      while (bitCount >= 8) {
+        bitCount -= 8;
+        bytePos--;
+      }
+    };
+    const readWindowBits = () => {
+      if (readBits(1) === 0) return 16;
+      const v = readBits(3);
+      if (v !== 0) return 17 + v;
+      const v2 = readBits(3);
+      if (v2 === 0) return 17;
+      if (v2 === 1) return -1;
+      return 8 + v2;
+    };
+    const buildPrefixTable = (lengths, alphabetSize) => {
+      const counts = new Int32Array(16);
+      let maxLen = 0;
+      let nonZero = 0;
+      let singleSym = 0;
+      for (let i = 0; i < alphabetSize; i++) {
+        const l = lengths[i];
+        if (l > 0) {
+          counts[l]++;
+          if (l > maxLen) maxLen = l;
+          nonZero++;
+          singleSym = i;
+        }
+      }
+      if (nonZero === 0) return null;
+      if (nonZero === 1) return { single: singleSym, maxLen: 0, table: null, mask: 0 };
+      const nextCode = new Int32Array(16);
+      let code = 0;
+      for (let b = 1; b <= maxLen; b++) {
+        code = (code + counts[b - 1]) << 1;
+        nextCode[b] = code;
+      }
+      const tableSize = 1 << maxLen;
+      const table = new Int32Array(tableSize);
+      table.fill(-1);
+      for (let sym = 0; sym < alphabetSize; sym++) {
+        const l = lengths[sym];
+        if (l === 0) continue;
+        const c = nextCode[l]++;
+        let rev = 0;
+        for (let b = 0; b < l; b++) rev = (rev << 1) | ((c >>> b) & 1);
+        const step = 1 << l;
+        const val = (sym << 5) | l;
+        for (let idx = rev; idx < tableSize; idx += step) table[idx] = val;
+      }
+      return { single: -1, maxLen, table, mask: tableSize - 1 };
+    };
+    const readPrefixSymbol = (tree) => {
+      if (tree.single >= 0) return tree.single;
+      const bits = peekBits15();
+      const entry = tree.table[bits & tree.mask];
+      if (entry < 0) throw new Error("BadBrotliSym");
+      const l = entry & 31;
+      bitBuf >>>= l;
+      bitCount -= l;
+      return entry >>> 5;
+    };
+    const clOrder = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+    const readCodeLengthSym = () => {
+      const bits = readBits(2);
+      if (bits === 0) return 0;
+      if (bits === 2) return 4;
+      if (bits === 1) return readBits(1) === 0 ? 3 : 2;
+      return readBits(1) === 0 ? 1 : 5;
+    };
+    const readPrefixCode = (alphabetSize) => {
+      let alphabetBits = 0;
+      while ((1 << alphabetBits) < alphabetSize) alphabetBits++;
+      const hspace = readBits(2);
+      const lengths = new Uint8Array(alphabetSize);
+      if (hspace === 1) {
+        const nsym = readBits(2) + 1;
+        const syms = new Int32Array(nsym);
+        for (let i = 0; i < nsym; i++) {
+          syms[i] = readBits(alphabetBits);
+          if (syms[i] >= alphabetSize) throw new Error("BadSimpleSym");
+        }
+        if (nsym === 1) return { single: syms[0], maxLen: 0, table: null, mask: 0 };
+        if (nsym === 2) {
+          lengths[syms[0]] = 1;
+          lengths[syms[1]] = 1;
+        } else if (nsym === 3) {
+          lengths[syms[0]] = 1;
+          lengths[syms[1]] = 2;
+          lengths[syms[2]] = 2;
+        } else if (readBits(1) === 0) {
+          lengths[syms[0]] = 2;
+          lengths[syms[1]] = 2;
+          lengths[syms[2]] = 2;
+          lengths[syms[3]] = 2;
+        } else {
+          lengths[syms[0]] = 1;
+          lengths[syms[1]] = 2;
+          lengths[syms[2]] = 3;
+          lengths[syms[3]] = 3;
+        }
+        return buildPrefixTable(lengths, alphabetSize);
+      }
+      const clLengths = new Uint8Array(18);
+      let space = 32;
+      let numCl = 0;
+      for (let i = hspace; i < 18 && space > 0; i++) {
+        const sym = clOrder[i];
+        const l = readCodeLengthSym();
+        clLengths[sym] = l;
+        if (l !== 0) {
+          space -= 32 >> l;
+          numCl++;
+        }
+      }
+      if (numCl !== 1 && space !== 0) throw new Error("BadCLSpace");
+      const clTree = buildPrefixTable(clLengths, 18);
+      let idx = 0;
+      let prevLen = 8;
+      let repeat = 0;
+      let prevRepeatCode = 0;
+      let totalSpace = 32768;
+      while (idx < alphabetSize && totalSpace > 0) {
+        const code = readPrefixSymbol(clTree);
+        if (code < 16) {
+          repeat = 0;
+          lengths[idx++] = code;
+          if (code !== 0) {
+            prevLen = code;
+            totalSpace -= 32768 >> code;
+          }
+        } else {
+          const extraBits = code - 14;
+          const val = code === 16 ? prevLen : 0;
+          if (prevRepeatCode !== code) repeat = 0;
+          const prevRep = repeat;
+          if (repeat > 0) repeat = (repeat - 2) << extraBits;
+          repeat += readBits(extraBits) + 3;
+          const delta = repeat - prevRep;
+          if (idx + delta > alphabetSize) throw new Error("OverflowCL");
+          for (let r = 0; r < delta; r++) lengths[idx++] = val;
+          if (val !== 0) totalSpace -= delta * (32768 >> val);
+          prevRepeatCode = code;
+        }
+      }
+      if (totalSpace !== 0) throw new Error("BadCodeSpace");
+      return buildPrefixTable(lengths, alphabetSize);
+    };
+    const readBlockTypeCount = () => {
+      if (readBits(1) === 0) return 1;
+      const nbits = readBits(3);
+      return 1 + (1 << nbits) + readBits(nbits);
+    };
+    const blkLenBase = [1, 5, 9, 13, 17, 25, 33, 41, 49, 65, 81, 97, 113, 145, 177, 209, 241, 305, 369, 497, 753, 1265, 2289, 4337, 8433, 16625];
+    const blkLenExtra = [2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24];
+    const readBlockLength = (tree) => {
+      const sym = readPrefixSymbol(tree);
+      return blkLenBase[sym] + readBits(blkLenExtra[sym]);
+    };
+    const readContextMap = (mapSize) => {
+      const ntrees = readBlockTypeCount();
+      const map = new Uint8Array(mapSize);
+      if (ntrees <= 1) return { ntrees: 1, map };
+      const rleMax = readBits(1) ? readBits(4) + 1 : 0;
+      const tree = readPrefixCode(ntrees + rleMax);
+      let i = 0;
+      while (i < mapSize) {
+        const sym = readPrefixSymbol(tree);
+        if (sym === 0) {
+          map[i++] = 0;
+        } else if (sym <= rleMax) {
+          const reps = (1 << sym) + readBits(sym);
+          for (let r = 0; r < reps && i < mapSize; r++) map[i++] = 0;
+        } else {
+          map[i++] = sym - rleMax;
+        }
+      }
+      if (readBits(1)) {
+        const mtf = new Uint8Array(ntrees);
+        for (let k = 0; k < ntrees; k++) mtf[k] = k;
+        for (let k = 0; k < mapSize; k++) {
+          const idx = map[k];
+          const val = mtf[idx];
+          map[k] = val;
+          if (idx > 0) {
+            for (let j = idx; j > 0; j--) mtf[j] = mtf[j - 1];
+            mtf[0] = val;
+          }
+        }
+      }
+      return { ntrees, map };
+    };
+    const insBase = [0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594];
+    const insExtra = [0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24];
+    const copyBase = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118];
+    const copyExtra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24];
+    const insLut = [0, 0, 0, 0, 8, 8, 0, 8, 16, 16, 8];
+    const copyLut = [0, 8, 0, 8, 0, 8, 16, 16, 0, 8, 16];
+    const utf8Lut0 = new Uint8Array(256);
+    const utf8Lut1 = new Uint8Array(256);
+    for (let b = 0; b < 256; b++) {
+      utf8Lut0[b] = b < 0x80 ? (b >= 0x41 && b <= 0x5A ? 2 : b >= 0x61 && b <= 0x7A ? 3 : b >= 0x30 && b <= 0x39 ? 1 : 0) : 4;
+      if (b >= 0xC0 && b <= 0xDF) utf8Lut1[b] = 8;
+      else if (b >= 0xE0 && b <= 0xEF) utf8Lut1[b] = 16;
+      else if (b >= 0xF0) utf8Lut1[b] = 24;
+      else utf8Lut1[b] = 0;
+    }
+    const signedLut = new Uint8Array(256);
+    for (let b = 0; b < 256; b++) {
+      const s = b < 128 ? b : b - 256;
+      signedLut[b] = s === 0 ? 0 : s > 0 ? 1 + (b >>> 5) : 5 + ((b & 0x7F) >>> 5);
+    }
+    const signOffsets = [-1, 1, -2, 2, -3, 3, -1, 1, -2, 2, -3, 3];
+    const baseIdxOffsets = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1];
+    const distRing = [16, 15, 11, 4];
+    let distRingIdx = 0;
+    const wbits = readWindowBits();
+    if (wbits < 0) return null;
+    const maxBackward = (1 << wbits) - 16;
+    let out = new Uint8Array(Math.max(1024, maxNeededLength || len * 2));
+    let outPos = 0;
+    const ensureOut = (add) => {
+      if (outPos + add <= out.length) return;
+      const next = new Uint8Array(Math.max(out.length * 2, outPos + add));
+      next.set(out.subarray(0, outPos));
+      out = next;
+    };
+    let isLast = 0;
+    try {
+      while (!isLast) {
+        isLast = readBits(1);
+        if (isLast && readBits(1)) break;
+        const mnibblesCode = readBits(2);
+        if (mnibblesCode === 3) {
+          readBits(1);
+          const skipBytes = readBits(2);
+          const skipLen = skipBytes === 0 ? 0 : readBits(skipBytes * 8) + 1;
+          alignByte();
+          bytePos += skipLen;
+          continue;
+        }
+        const mnibbles = mnibblesCode + 4;
+        const mlen = readBits(mnibbles * 4) + 1;
+        if (!isLast && readBits(1)) {
+          alignByte();
+          ensureOut(mlen);
+          if (bytePos + mlen > len) return null;
+          out.set(bytes.subarray(bytePos, bytePos + mlen), outPos);
+          bytePos += mlen;
+          outPos += mlen;
+          if (maxNeededLength && outPos >= maxNeededLength) break;
+          continue;
+        }
+        const numLitTypes = readBlockTypeCount();
+        let litTypeTree = null;
+        let litLenTree = null;
+        let litType = 0;
+        let prevLitType = 1;
+        let litBlockRem = numLitTypes >= 2 ? 0 : 1 << 28;
+        if (numLitTypes >= 2) {
+          litTypeTree = readPrefixCode(numLitTypes + 2);
+          litLenTree = readPrefixCode(26);
+          litBlockRem = readBlockLength(litLenTree);
+        }
+        const numInsTypes = readBlockTypeCount();
+        let insTypeTree = null;
+        let insLenTree = null;
+        let insType = 0;
+        let prevInsType = 1;
+        let insBlockRem = numInsTypes >= 2 ? 0 : 1 << 28;
+        if (numInsTypes >= 2) {
+          insTypeTree = readPrefixCode(numInsTypes + 2);
+          insLenTree = readPrefixCode(26);
+          insBlockRem = readBlockLength(insLenTree);
+        }
+        const numDistTypes = readBlockTypeCount();
+        let distTypeTree = null;
+        let distLenTree = null;
+        let distType = 0;
+        let prevDistType = 1;
+        let distBlockRem = numDistTypes >= 2 ? 0 : 1 << 28;
+        if (numDistTypes >= 2) {
+          distTypeTree = readPrefixCode(numDistTypes + 2);
+          distLenTree = readPrefixCode(26);
+          distBlockRem = readBlockLength(distLenTree);
+        }
+        const npostfix = readBits(2);
+        const ndirect = readBits(4) << npostfix;
+        const contextModes = new Uint8Array(numLitTypes);
+        for (let i = 0; i < numLitTypes; i++) contextModes[i] = readBits(2);
+        const litCtx = readContextMap(numLitTypes * 64);
+        const distCtx = readContextMap(numDistTypes * 4);
+        const litTrees = new Array(litCtx.ntrees);
+        for (let i = 0; i < litCtx.ntrees; i++) litTrees[i] = readPrefixCode(256);
+        const insTrees = new Array(numInsTypes);
+        for (let i = 0; i < numInsTypes; i++) insTrees[i] = readPrefixCode(704);
+        const distAlphabet = 16 + ndirect + (48 << npostfix);
+        const distTrees = new Array(distCtx.ntrees);
+        for (let i = 0; i < distCtx.ntrees; i++) distTrees[i] = readPrefixCode(distAlphabet);
+        const switchBlock = (cur, prev, numTypes, typeTree, lenTree) => {
+          const sym = readPrefixSymbol(typeTree);
+          let nextType;
+          if (sym === 0) nextType = prev;
+          else if (sym === 1) nextType = cur + 1 >= numTypes ? 0 : cur + 1;
+          else nextType = sym - 2;
+          return { type: nextType, prev: cur, rem: readBlockLength(lenTree) };
+        };
+        const metaEnd = outPos + mlen;
+        while (outPos < metaEnd) {
+          if (insBlockRem === 0) {
+            const s = switchBlock(insType, prevInsType, numInsTypes, insTypeTree, insLenTree);
+            insType = s.type;
+            prevInsType = s.prev;
+            insBlockRem = s.rem;
+          }
+          insBlockRem--;
+          const cmd = readPrefixSymbol(insTrees[insType]);
+          const block = cmd >>> 6;
+          const insCode = insLut[block] + ((cmd >>> 3) & 7);
+          const copyCode = copyLut[block] + (cmd & 7);
+          const insertLen = insBase[insCode] + readBits(insExtra[insCode]);
+          const copyLen = copyBase[copyCode] + readBits(copyExtra[copyCode]);
+          const distZero = block < 2;
+          ensureOut(insertLen + copyLen);
+          for (let i = 0; i < insertLen && outPos < metaEnd; i++) {
+            if (litBlockRem === 0) {
+              const s = switchBlock(litType, prevLitType, numLitTypes, litTypeTree, litLenTree);
+              litType = s.type;
+              prevLitType = s.prev;
+              litBlockRem = s.rem;
+            }
+            litBlockRem--;
+            const p1 = outPos > 0 ? out[outPos - 1] : 0;
+            const p2 = outPos > 1 ? out[outPos - 2] : 0;
+            const mode = contextModes[litType];
+            let ctxId;
+            if (mode === 0) ctxId = p1 & 63;
+            else if (mode === 1) ctxId = p1 >>> 2;
+            else if (mode === 2) ctxId = utf8Lut0[p1] | utf8Lut1[p2];
+            else ctxId = (signedLut[p1] << 3) | signedLut[p2];
+            const treeIdx = litCtx.map[(litType << 6) + ctxId];
+            out[outPos++] = readPrefixSymbol(litTrees[treeIdx]);
+          }
+          if (outPos >= metaEnd) break;
+          if (maxNeededLength && outPos >= maxNeededLength) break;
+          let dist;
+          let pushRing = true;
+          if (distZero) {
+            dist = distRing[distRingIdx & 3];
+            pushRing = false;
+          } else {
+            if (distBlockRem === 0) {
+              const s = switchBlock(distType, prevDistType, numDistTypes, distTypeTree, distLenTree);
+              distType = s.type;
+              prevDistType = s.prev;
+              distBlockRem = s.rem;
+            }
+            distBlockRem--;
+            const dCtxId = copyLen > 4 ? 3 : copyLen - 2;
+            const dTreeIdx = distCtx.map[(distType << 2) + dCtxId];
+            const dSym = readPrefixSymbol(distTrees[dTreeIdx]);
+            if (dSym < 4) {
+              dist = distRing[(distRingIdx - dSym) & 3];
+              if (dSym === 0) pushRing = false;
+            } else if (dSym < 16) {
+              dist = distRing[(distRingIdx - baseIdxOffsets[dSym - 4]) & 3] + signOffsets[dSym - 4];
+              if (dist < 1) dist = 1;
+            } else if (dSym < 16 + ndirect) {
+              dist = dSym - 15;
+            } else {
+              const dCode = dSym - 16 - ndirect;
+              const nbits = 1 + (dCode >>> (npostfix + 1));
+              const hcode = dCode >>> npostfix;
+              const lcode = dCode & ((1 << npostfix) - 1);
+              const offset = ((2 + (hcode & 1)) << nbits) - 4;
+              const extra = readBits(nbits);
+              dist = ((offset + extra) << npostfix) + lcode + ndirect + 1;
+            }
+          }
+          const maxAllowed = outPos < maxBackward ? outPos : maxBackward;
+          if (dist > maxAllowed || dist <= 0) return null;
+          if (pushRing) {
+            distRingIdx = (distRingIdx + 1) & 3;
+            distRing[distRingIdx] = dist;
+          }
+          for (let k = 0; k < copyLen; k++) {
+            out[outPos] = out[outPos - dist];
+            outPos++;
+          }
+          if (maxNeededLength && outPos >= maxNeededLength) break;
+        }
+        if (maxNeededLength && outPos >= maxNeededLength) break;
+      }
+    } catch (e) {
+      return null;
+    }
+    return out.subarray(0, outPos);
+  }
+
+  async function decompressWoff2Stream(bytes, maxNeededLength) {
+    if (typeof DecompressionStream === "function" && typeof Blob === "function") {
+      try {
+        const ds = new DecompressionStream("brotli");
+        const buf = await new Response(new Blob([bytes]).stream().pipeThrough(ds)).arrayBuffer();
+        return new Uint8Array(buf);
+      } catch (e) {}
+    }
+    return decompressBrotliBytes(bytes, maxNeededLength);
+  }
+
+  async function extractSfntTablesFromBytes(bytes, formatHint) {
+    if (!bytes || bytes.length < 12) return null;
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const readTag = (pos) =>
+      String.fromCharCode(bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]);
+    const magic = dv.getUint32(0, false);
+    const needed = { head: true, cmap: true, kern: true, GPOS: true };
+    const out = {};
+
+    if (magic === 0x774F4646 || formatHint === "woff" && magic === 0x774F4646) {
+      if (bytes.length < 44) return null;
+      const numTables = dv.getUint16(12, false);
+      if (44 + numTables * 20 > bytes.length) return null;
+      const tasks = [];
+      for (let i = 0; i < numTables; i++) {
+        const p = 44 + i * 20;
+        const tag = readTag(p);
+        if (!needed[tag]) continue;
+        const offset = dv.getUint32(p + 4, false);
+        const compLen = dv.getUint32(p + 8, false);
+        const origLen = dv.getUint32(p + 12, false);
+        if (offset + compLen > bytes.length) continue;
+        const slice = bytes.subarray(offset, offset + compLen);
+        if (compLen === origLen) {
+          out[tag] = slice;
+        } else if (compLen < origLen) {
+          tasks.push(
+            inflateZlibBytes(slice, origLen).then((dec) => {
+              if (dec) out[tag] = dec;
+            })
+          );
+        }
+      }
+      if (tasks.length) await Promise.all(tasks);
+      return out.head && out.cmap ? out : null;
+    }
+
+    if (magic === 0x774F4632) {
+      if (bytes.length < 48) return null;
+      const knownTags = [
+        "cmap", "head", "hhea", "hmtx", "maxp", "name", "OS/2", "post",
+        "cvt ", "fpgm", "glyf", "loca", "prep", "CFF ", "VORG", "EBDT",
+        "EBLC", "gasp", "hdmx", "kern", "LTSH", "PCLT", "VDMX", "vhea",
+        "vmtx", "BASE", "GDEF", "GPOS", "GSUB", "EBSC", "JSTF", "MATH",
+        "CBDT", "CBLC", "COLR", "CPAL", "SVG ", "sbix", "acnt", "avar",
+        "bdat", "bloc", "bsln", "cvar", "fdsc", "feat", "fmtx", "fvar",
+        "gvar", "hsty", "just", "lcar", "mort", "morx", "opbd", "prop",
+        "trak", "Zapf", "Silf", "Glat", "Gloc", "Feat", "Sill",
+      ];
+      const flavor = dv.getUint32(4, false);
+      const numTables = dv.getUint16(12, false);
+      const totalCompressedSize = dv.getUint32(20, false);
+      let pos = 48;
+      const readUIntBase128 = () => {
+        let accum = 0;
+        for (let i = 0; i < 5; i++) {
+          if (pos >= bytes.length) return -1;
+          const b = bytes[pos++];
+          if (i === 0 && b === 0x80) return -1;
+          if ((accum & 0xFE000000) !== 0) return -1;
+          accum = (accum << 7) | (b & 0x7F);
+          if ((b & 0x80) === 0) return accum;
+        }
+        return -1;
+      };
+      const read255UShort = () => {
+        if (pos >= bytes.length) return -1;
+        const code = bytes[pos++];
+        if (code === 253) {
+          if (pos + 2 > bytes.length) return -1;
+          const v = (bytes[pos] << 8) | bytes[pos + 1];
+          pos += 2;
+          return v;
+        }
+        if (code === 254) {
+          if (pos >= bytes.length) return -1;
+          return bytes[pos++] + 506;
+        }
+        if (code === 255) {
+          if (pos >= bytes.length) return -1;
+          return bytes[pos++] + 253;
+        }
+        return code;
+      };
+      let streamOffset = 0;
+      const targets = {};
+      let maxNeededEnd = 0;
+      for (let i = 0; i < numTables; i++) {
+        if (pos >= bytes.length) return null;
+        const flags = bytes[pos++];
+        const knownIdx = flags & 63;
+        const xformVer = (flags >>> 6) & 3;
+        let tag;
+        if (knownIdx === 63) {
+          if (pos + 4 > bytes.length) return null;
+          tag = readTag(pos);
+          pos += 4;
+        } else if (knownIdx < knownTags.length) {
+          tag = knownTags[knownIdx];
+        } else {
+          return null;
+        }
+        const origLength = readUIntBase128();
+        if (origLength < 0) return null;
+        const hasTransform =
+          knownIdx === 10 || knownIdx === 11 ? xformVer === 0 : xformVer !== 0;
+        let storedLength = origLength;
+        if (hasTransform) {
+          storedLength = readUIntBase128();
+          if (storedLength < 0) return null;
+        }
+        if (needed[tag] && !hasTransform) {
+          targets[tag] = { offset: streamOffset, length: storedLength };
+          if (streamOffset + storedLength > maxNeededEnd) {
+            maxNeededEnd = streamOffset + storedLength;
+          }
+        }
+        streamOffset += storedLength;
+      }
+      if (flavor === 0x74746366) {
+        if (pos + 4 > bytes.length) return null;
+        pos += 4;
+        const numFonts = read255UShort();
+        if (numFonts < 0) return null;
+        for (let f = 0; f < numFonts; f++) {
+          const fTables = read255UShort();
+          if (fTables < 0 || pos + 4 > bytes.length) return null;
+          pos += 4;
+          for (let t = 0; t < fTables; t++) {
+            if (read255UShort() < 0) return null;
+          }
+        }
+      }
+      if (!targets.head || !targets.cmap || (!targets.kern && !targets.GPOS)) return null;
+      if (pos + totalCompressedSize > bytes.length) return null;
+      const compSlice = bytes.subarray(pos, pos + totalCompressedSize);
+      const decompressed = await decompressWoff2Stream(compSlice, maxNeededEnd);
+      if (!decompressed || decompressed.length < maxNeededEnd) return null;
+      for (const tag of Object.keys(targets)) {
+        const t = targets[tag];
+        out[tag] = decompressed.subarray(t.offset, t.offset + t.length);
+      }
+      return out.head && out.cmap ? out : null;
+    }
+
+    let sfntOffset = 0;
+    if (magic === 0x74746366) {
+      if (bytes.length < 16) return null;
+      const numFonts = dv.getUint32(8, false);
+      if (numFonts === 0) return null;
+      sfntOffset = dv.getUint32(12, false);
+    }
+    if (sfntOffset + 12 > bytes.length) return null;
+    const sfntVer = dv.getUint32(sfntOffset, false);
+    if (
+      sfntVer !== 0x00010000 &&
+      sfntVer !== 0x4F54544F &&
+      sfntVer !== 0x74727565 &&
+      sfntVer !== 0x74797031
+    ) {
+      return null;
+    }
+    const numTables = dv.getUint16(sfntOffset + 4, false);
+    if (sfntOffset + 12 + numTables * 16 > bytes.length) return null;
+    for (let i = 0; i < numTables; i++) {
+      const p = sfntOffset + 12 + i * 16;
+      const tag = readTag(p);
+      if (!needed[tag]) continue;
+      const offset = dv.getUint32(p + 8, false);
+      const length = dv.getUint32(p + 12, false);
+      if (offset + length > bytes.length) continue;
+      out[tag] = bytes.subarray(offset, offset + length);
+    }
+    return out.head && out.cmap ? out : null;
+  }
+
+  async function parseFontKerningTables(bytes, formatHint) {
+    try {
+      const tables = await extractSfntTablesFromBytes(bytes, formatHint);
+      if (!tables || !tables.head || !tables.cmap) return null;
+      const head = tables.head;
+      if (head.length < 20) return null;
+      const headDv = new DataView(head.buffer, head.byteOffset, head.byteLength);
+      const unitsPerEm = headDv.getUint16(18, false);
+      if (!unitsPerEm) return null;
+
+      const cmap = tables.cmap;
+      if (cmap.length < 4) return null;
+      const cmapDv = new DataView(cmap.buffer, cmap.byteOffset, cmap.byteLength);
+      const numSubtables = cmapDv.getUint16(2, false);
+      if (4 + numSubtables * 8 > cmap.length) return null;
+      let chosenOffset = -1;
+      let chosenPriority = -1;
+      for (let i = 0; i < numSubtables; i++) {
+        const p = 4 + i * 8;
+        const pid = cmapDv.getUint16(p, false);
+        const eid = cmapDv.getUint16(p + 2, false);
+        const off = cmapDv.getUint32(p + 4, false);
+        if (off + 4 > cmap.length) continue;
+        const fmt = cmapDv.getUint16(off, false);
+        let prio = -1;
+        if (fmt === 12 && ((pid === 3 && eid === 10) || (pid === 0 && (eid === 4 || eid === 6)))) prio = 4;
+        else if (fmt === 4 && ((pid === 3 && eid === 1) || (pid === 0 && eid <= 3))) prio = 3;
+        else if (fmt === 12 && pid === 0) prio = 2;
+        else if (fmt === 6 && pid === 0) prio = 1;
+        else if (fmt === 0 && pid === 1 && eid === 0) prio = 0;
+        if (prio > chosenPriority) {
+          chosenPriority = prio;
+          chosenOffset = off;
+        }
+      }
+      if (chosenOffset < 0) return null;
+
+      const glyphToCps = new Map();
+      const coveredSet = new Set();
+      const addMap = (gid, cp) => {
+        if (gid === 0 || cp > 0x10FFFF) return;
+        coveredSet.add(cp);
+        const prev = glyphToCps.get(gid);
+        if (prev === undefined) glyphToCps.set(gid, cp);
+        else if (typeof prev === "number") {
+          if (prev !== cp) glyphToCps.set(gid, [prev, cp]);
+        } else if (prev.indexOf(cp) === -1) {
+          prev.push(cp);
+        }
+      };
+
+      const subFmt = cmapDv.getUint16(chosenOffset, false);
+      if (subFmt === 4) {
+        if (chosenOffset + 14 > cmap.length) return null;
+        const segCount = cmapDv.getUint16(chosenOffset + 6, false) >>> 1;
+        const endOff = chosenOffset + 14;
+        const startOff = endOff + segCount * 2 + 2;
+        const deltaOff = startOff + segCount * 2;
+        const rangeOff = deltaOff + segCount * 2;
+        if (rangeOff + segCount * 2 > cmap.length) return null;
+        for (let s = 0; s < segCount; s++) {
+          const endCode = cmapDv.getUint16(endOff + s * 2, false);
+          const startCode = cmapDv.getUint16(startOff + s * 2, false);
+          if (startCode === 0xFFFF && endCode === 0xFFFF) break;
+          const idDelta = cmapDv.getInt16(deltaOff + s * 2, false);
+          const idRangeOffset = cmapDv.getUint16(rangeOff + s * 2, false);
+          for (let cp = startCode; cp <= endCode; cp++) {
+            let gid;
+            if (idRangeOffset === 0) {
+              gid = (cp + idDelta) & 0xFFFF;
+            } else {
+              const addr = rangeOff + s * 2 + idRangeOffset + (cp - startCode) * 2;
+              if (addr + 2 > cmap.length) break;
+              gid = cmapDv.getUint16(addr, false);
+              if (gid !== 0) gid = (gid + idDelta) & 0xFFFF;
+            }
+            if (gid !== 0) addMap(gid, cp);
+          }
+        }
+      } else if (subFmt === 12) {
+        if (chosenOffset + 16 > cmap.length) return null;
+        const numGroups = cmapDv.getUint32(chosenOffset + 12, false);
+        if (chosenOffset + 16 + numGroups * 12 > cmap.length) return null;
+        for (let g = 0; g < numGroups; g++) {
+          const p = chosenOffset + 16 + g * 12;
+          const startCp = cmapDv.getUint32(p, false);
+          const endCp = cmapDv.getUint32(p + 4, false);
+          const startGid = cmapDv.getUint32(p + 8, false);
+          const limit = endCp > 0x10FFFF ? 0x10FFFF : endCp;
+          for (let cp = startCp; cp <= limit; cp++) {
+            addMap(startGid + (cp - startCp), cp);
+          }
+        }
+      } else if (subFmt === 6) {
+        const firstCode = cmapDv.getUint16(chosenOffset + 6, false);
+        const entryCount = cmapDv.getUint16(chosenOffset + 8, false);
+        for (let i = 0; i < entryCount && chosenOffset + 10 + i * 2 + 2 <= cmap.length; i++) {
+          addMap(cmapDv.getUint16(chosenOffset + 10 + i * 2, false), firstCode + i);
+        }
+      } else if (subFmt === 0) {
+        for (let i = 0; i < 256 && chosenOffset + 6 + i < cmap.length; i++) {
+          addMap(cmap[chosenOffset + 6 + i], i);
+        }
+      }
+
+      const directPairs = new Map();
+      const recordDirect = (g1, g2, val) => {
+        const c1 = glyphToCps.get(g1);
+        const c2 = glyphToCps.get(g2);
+        if (c1 === undefined || c2 === undefined) return;
+        const em = val / unitsPerEm;
+        const pushOne = (cp1, cp2) => {
+          let inner = directPairs.get(cp1);
+          if (!inner) {
+            inner = new Map();
+            directPairs.set(cp1, inner);
+          }
+          if (!inner.has(cp2)) inner.set(cp2, em);
+        };
+        if (typeof c1 === "number") {
+          if (typeof c2 === "number") pushOne(c1, c2);
+          else for (let j = 0; j < c2.length; j++) pushOne(c1, c2[j]);
+        } else {
+          for (let i = 0; i < c1.length; i++) {
+            if (typeof c2 === "number") pushOne(c1[i], c2);
+            else for (let j = 0; j < c2.length; j++) pushOne(c1[i], c2[j]);
+          }
+        }
+      };
+
+      const classTables = [];
+      let gposFound = false;
+
+      if (tables.GPOS && tables.GPOS.length >= 10) {
+        const gpos = tables.GPOS;
+        const gdv = new DataView(gpos.buffer, gpos.byteOffset, gpos.byteLength);
+        const featureListOff = gdv.getUint16(6, false);
+        const lookupListOff = gdv.getUint16(8, false);
+        const kernLookups = new Set();
+        if (featureListOff > 0 && featureListOff + 2 <= gpos.length) {
+          const fCount = gdv.getUint16(featureListOff, false);
+          for (let i = 0; i < fCount && featureListOff + 2 + (i + 1) * 6 <= gpos.length; i++) {
+            const fp = featureListOff + 2 + i * 6;
+            const tag = String.fromCharCode(gpos[fp], gpos[fp + 1], gpos[fp + 2], gpos[fp + 3]);
+            if (tag === "kern") {
+              const fOff = featureListOff + gdv.getUint16(fp + 4, false);
+              if (fOff + 4 <= gpos.length) {
+                const lCount = gdv.getUint16(fOff + 2, false);
+                for (let k = 0; k < lCount && fOff + 4 + k * 2 + 2 <= gpos.length; k++) {
+                  kernLookups.add(gdv.getUint16(fOff + 4 + k * 2, false));
+                }
+              }
+            }
+          }
+        }
+        const readCoverage = (covOff) => {
+          if (covOff <= 0 || covOff + 4 > gpos.length) return [];
+          const fmt = gdv.getUint16(covOff, false);
+          const count = gdv.getUint16(covOff + 2, false);
+          const glyphs = [];
+          if (fmt === 1) {
+            for (let i = 0; i < count && covOff + 4 + i * 2 + 2 <= gpos.length; i++) {
+              glyphs.push(gdv.getUint16(covOff + 4 + i * 2, false));
+            }
+          } else if (fmt === 2) {
+            for (let i = 0; i < count && covOff + 4 + i * 6 + 6 <= gpos.length; i++) {
+              const p = covOff + 4 + i * 6;
+              const startG = gdv.getUint16(p, false);
+              const endG = gdv.getUint16(p + 2, false);
+              for (let g = startG; g <= endG; g++) glyphs.push(g);
+            }
+          }
+          return glyphs;
+        };
+        const readClassDef = (cdOff) => {
+          const map = new Map();
+          if (cdOff <= 0 || cdOff + 4 > gpos.length) return map;
+          const fmt = gdv.getUint16(cdOff, false);
+          if (fmt === 1 && cdOff + 6 <= gpos.length) {
+            const startG = gdv.getUint16(cdOff + 2, false);
+            const count = gdv.getUint16(cdOff + 4, false);
+            for (let i = 0; i < count && cdOff + 6 + i * 2 + 2 <= gpos.length; i++) {
+              const c = gdv.getUint16(cdOff + 6 + i * 2, false);
+              if (c !== 0) map.set(startG + i, c);
+            }
+          } else if (fmt === 2) {
+            const count = gdv.getUint16(cdOff + 2, false);
+            for (let i = 0; i < count && cdOff + 4 + i * 6 + 6 <= gpos.length; i++) {
+              const p = cdOff + 4 + i * 6;
+              const startG = gdv.getUint16(p, false);
+              const endG = gdv.getUint16(p + 2, false);
+              const c = gdv.getUint16(p + 4, false);
+              if (c !== 0) {
+                for (let g = startG; g <= endG; g++) map.set(g, c);
+              }
+            }
+          }
+          return map;
+        };
+        const vrSize = (vf) => {
+          let n = 0;
+          for (let b = 0; b < 8; b++) if ((vf >>> b) & 1) n += 2;
+          return n;
+        };
+        const readXAdv = (off, vf) => {
+          if ((vf & 0x0004) === 0) return 0;
+          const skip = ((vf & 1) ? 2 : 0) + ((vf & 2) ? 2 : 0);
+          return off + skip + 2 <= gpos.length ? gdv.getInt16(off + skip, false) : 0;
+        };
+        if (lookupListOff > 0 && lookupListOff + 2 <= gpos.length && kernLookups.size > 0) {
+          const lookupCount = gdv.getUint16(lookupListOff, false);
+          const sortedLookups = Array.from(kernLookups).sort((a, b) => a - b);
+          for (const li of sortedLookups) {
+            if (li >= lookupCount || lookupListOff + 2 + li * 2 + 2 > gpos.length) continue;
+            const lOff = lookupListOff + gdv.getUint16(lookupListOff + 2 + li * 2, false);
+            if (lOff + 6 > gpos.length) continue;
+            const lType = gdv.getUint16(lOff, false);
+            const subCount = gdv.getUint16(lOff + 4, false);
+            for (let s = 0; s < subCount && lOff + 6 + s * 2 + 2 <= gpos.length; s++) {
+              let sOff = lOff + gdv.getUint16(lOff + 6 + s * 2, false);
+              let effType = lType;
+              if (effType === 9 && sOff + 8 <= gpos.length) {
+                effType = gdv.getUint16(sOff + 2, false);
+                sOff += gdv.getUint32(sOff + 4, false);
+              }
+              if (effType !== 2 || sOff + 8 > gpos.length) continue;
+              const posFmt = gdv.getUint16(sOff, false);
+              const covOff = sOff + gdv.getUint16(sOff + 2, false);
+              const vf1 = gdv.getUint16(sOff + 4, false);
+              const vf2 = gdv.getUint16(sOff + 6, false);
+              const s1 = vrSize(vf1);
+              const s2 = vrSize(vf2);
+              if (posFmt === 1 && sOff + 10 <= gpos.length) {
+                const pairSetCount = gdv.getUint16(sOff + 8, false);
+                const covGlyphs = readCoverage(covOff);
+                const recSize = 2 + s1 + s2;
+                const count = Math.min(pairSetCount, covGlyphs.length);
+                for (let i = 0; i < count && sOff + 10 + i * 2 + 2 <= gpos.length; i++) {
+                  const g1 = covGlyphs[i];
+                  if (!glyphToCps.has(g1)) continue;
+                  const psOff = sOff + gdv.getUint16(sOff + 10 + i * 2, false);
+                  if (psOff + 2 > gpos.length) continue;
+                  const pvCount = gdv.getUint16(psOff, false);
+                  for (let j = 0; j < pvCount && psOff + 2 + (j + 1) * recSize <= gpos.length; j++) {
+                    const rOff = psOff + 2 + j * recSize;
+                    const g2 = gdv.getUint16(rOff, false);
+                    if (!glyphToCps.has(g2)) continue;
+                    const val = readXAdv(rOff + 2, vf1) + readXAdv(rOff + 2 + s1, vf2);
+                    if (val !== 0) {
+                      recordDirect(g1, g2, val);
+                      gposFound = true;
+                    }
+                  }
+                }
+              } else if (posFmt === 2 && sOff + 16 <= gpos.length) {
+                const cd1Off = sOff + gdv.getUint16(sOff + 8, false);
+                const cd2Off = sOff + gdv.getUint16(sOff + 10, false);
+                const c1Count = gdv.getUint16(sOff + 12, false);
+                const c2Count = gdv.getUint16(sOff + 14, false);
+                const recSize = s1 + s2;
+                const matOff = sOff + 16;
+                if (c1Count > 0 && c2Count > 0 && recSize > 0 && matOff + c1Count * c2Count * recSize <= gpos.length) {
+                  const covGlyphs = readCoverage(covOff);
+                  const cd1 = readClassDef(cd1Off);
+                  const cd2 = readClassDef(cd2Off);
+                  const nonZeroRow = new Uint8Array(c1Count);
+                  const nonZeroCol = new Uint8Array(c2Count);
+                  let nonZeroCount = 0;
+                  for (let c1 = 0; c1 < c1Count; c1++) {
+                    for (let c2 = 0; c2 < c2Count; c2++) {
+                      const rOff = matOff + (c1 * c2Count + c2) * recSize;
+                      const val = readXAdv(rOff, vf1) + readXAdv(rOff + s1, vf2);
+                      if (val !== 0) {
+                        nonZeroRow[c1] = 1;
+                        nonZeroCol[c2] = 1;
+                        nonZeroCount++;
+                      }
+                    }
+                  }
+                  if (nonZeroCount > 0) {
+                    const leftChars = [];
+                    const leftClasses = [];
+                    for (let i = 0; i < covGlyphs.length; i++) {
+                      const g = covGlyphs[i];
+                      const c = cd1.get(g) || 0;
+                      if (c >= c1Count || !nonZeroRow[c]) continue;
+                      const cps = glyphToCps.get(g);
+                      if (cps === undefined) continue;
+                      if (typeof cps === "number") {
+                        leftChars.push(cps);
+                        leftClasses.push(c);
+                      } else {
+                        for (let k = 0; k < cps.length; k++) {
+                          leftChars.push(cps[k]);
+                          leftClasses.push(c);
+                        }
+                      }
+                    }
+                    const rightChars = [];
+                    const rightClasses = [];
+                    for (const [g, c] of cd2) {
+                      if (c >= c2Count || !nonZeroCol[c]) continue;
+                      const cps = glyphToCps.get(g);
+                      if (cps === undefined) continue;
+                      if (typeof cps === "number") {
+                        rightChars.push(cps);
+                        rightClasses.push(c);
+                      } else {
+                        for (let k = 0; k < cps.length; k++) {
+                          rightChars.push(cps[k]);
+                          rightClasses.push(c);
+                        }
+                      }
+                    }
+                    if (leftChars.length > 0 && (rightChars.length > 0 || nonZeroCol[0])) {
+                      const totalCells = c1Count * c2Count;
+                      if (totalCells <= 262144) {
+                        const matrix = new Float32Array(totalCells);
+                        for (let c1 = 0; c1 < c1Count; c1++) {
+                          for (let c2 = 0; c2 < c2Count; c2++) {
+                            const rOff = matOff + (c1 * c2Count + c2) * recSize;
+                            const val = readXAdv(rOff, vf1) + readXAdv(rOff + s1, vf2);
+                            if (val !== 0) matrix[c1 * c2Count + c2] = val / unitsPerEm;
+                          }
+                        }
+                        classTables.push({
+                          leftChars: new Uint32Array(leftChars),
+                          leftClasses: new Uint16Array(leftClasses),
+                          rightChars: new Uint32Array(rightChars),
+                          rightClasses: new Uint16Array(rightClasses),
+                          c2Count,
+                          hasCol0: nonZeroCol[0] === 1,
+                          matrix,
+                        });
+                      } else {
+                        const spC1 = [];
+                        const spC2 = [];
+                        const spVal = [];
+                        for (let c1 = 0; c1 < c1Count; c1++) {
+                          for (let c2 = 0; c2 < c2Count; c2++) {
+                            const rOff = matOff + (c1 * c2Count + c2) * recSize;
+                            const val = readXAdv(rOff, vf1) + readXAdv(rOff + s1, vf2);
+                            if (val !== 0) {
+                              spC1.push(c1);
+                              spC2.push(c2);
+                              spVal.push(val / unitsPerEm);
+                            }
+                          }
+                        }
+                        classTables.push({
+                          leftChars: new Uint32Array(leftChars),
+                          leftClasses: new Uint16Array(leftClasses),
+                          rightChars: new Uint32Array(rightChars),
+                          rightClasses: new Uint16Array(rightClasses),
+                          c2Count,
+                          hasCol0: nonZeroCol[0] === 1,
+                          spC1: new Uint16Array(spC1),
+                          spC2: new Uint16Array(spC2),
+                          spVal: new Float32Array(spVal),
+                        });
+                      }
+                      gposFound = true;
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (!gposFound && tables.kern && tables.kern.length >= 4) {
+        const kern = tables.kern;
+        const kdv = new DataView(kern.buffer, kern.byteOffset, kern.byteLength);
+        const version = kdv.getUint16(0, false);
+        if (version === 0) {
+          const nTables = kdv.getUint16(2, false);
+          let pos = 4;
+          for (let t = 0; t < nTables && pos + 6 <= kern.length; t++) {
+            const subLen = kdv.getUint16(pos + 2, false);
+            const cov = kdv.getUint16(pos + 4, false);
+            const fmt = cov >>> 8;
+            const isHoriz = (cov & 1) !== 0;
+            const isMin = (cov & 2) !== 0;
+            const isCross = (cov & 4) !== 0;
+            if (isHoriz && !isMin && !isCross && fmt === 0 && pos + 14 <= kern.length) {
+              const nPairs = kdv.getUint16(pos + 6, false);
+              let p = pos + 14;
+              for (let i = 0; i < nPairs && p + 6 <= kern.length; i++, p += 6) {
+                const g1 = kdv.getUint16(p, false);
+                const g2 = kdv.getUint16(p + 2, false);
+                const val = kdv.getInt16(p + 4, false);
+                if (val !== 0) recordDirect(g1, g2, val);
+              }
+            }
+            pos += subLen > 6 ? subLen : 6;
+          }
+        } else if (kern.length >= 8 && kdv.getUint32(0, false) === 0x00010000) {
+          const nTables = kdv.getUint32(4, false);
+          let pos = 8;
+          for (let t = 0; t < nTables && pos + 8 <= kern.length; t++) {
+            const subLen = kdv.getUint32(pos, false);
+            const cov = kdv.getUint16(pos + 4, false);
+            const fmt = cov & 0xFF;
+            const isVert = (cov & 0x8000) !== 0;
+            const isCross = (cov & 0x4000) !== 0;
+            const isVar = (cov & 0x2000) !== 0;
+            if (!isVert && !isCross && !isVar && fmt === 0 && pos + 16 <= kern.length) {
+              const nPairs = kdv.getUint16(pos + 8, false);
+              let p = pos + 16;
+              for (let i = 0; i < nPairs && p + 6 <= kern.length; i++, p += 6) {
+                const g1 = kdv.getUint16(p, false);
+                const g2 = kdv.getUint16(p + 2, false);
+                const val = kdv.getInt16(p + 4, false);
+                if (val !== 0) recordDirect(g1, g2, val);
+              }
+            }
+            pos += subLen > 8 ? subLen : 8;
+          }
+        }
+      }
+
+      let directCount = 0;
+      for (const inner of directPairs.values()) directCount += inner.size;
+      const directLeft = new Uint32Array(directCount);
+      const directRight = new Uint32Array(directCount);
+      const directKern = new Float32Array(directCount);
+      let dIdx = 0;
+      for (const [cp1, inner] of directPairs) {
+        for (const [cp2, em] of inner) {
+          directLeft[dIdx] = cp1;
+          directRight[dIdx] = cp2;
+          directKern[dIdx] = em;
+          dIdx++;
+        }
+      }
+      const coveredArr = Array.from(coveredSet);
+      coveredArr.sort((a, b) => a - b);
+      const coveredCps = new Uint32Array(coveredArr);
+      return {
+        directLeft,
+        directRight,
+        directKern,
+        classTables,
+        coveredCps,
+        hasPairs: directCount > 0 || classTables.length > 0,
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function extractFaceKerningFromSource(face, prefetchedUrl, prefetchedBuffer) {
+    const candidates = parseFontSrcCandidates(face && face.src);
+    for (const candidate of candidates) {
+      let bytes = null;
+      try {
+        if (
+          prefetchedBuffer &&
+          prefetchedBuffer.byteLength > 0 &&
+          prefetchedUrl === candidate.url
+        ) {
+          bytes = new Uint8Array(prefetchedBuffer);
+        } else if (candidate.url.slice(0, 5).toLowerCase() === "data:") {
+          const b64 = candidate.url.match(/;base64,(.+)$/i);
+          if (b64) bytes = decodeBase64ToBytes(b64[1]);
+          else if (typeof fetch === "function") {
+            const res = await fetch(candidate.url);
+            if (res.ok) bytes = new Uint8Array(await res.arrayBuffer());
+          }
+        } else if (typeof fetch === "function") {
+          const res = await fetch(candidate.url);
+          if (res.ok) bytes = new Uint8Array(await res.arrayBuffer());
+        }
+      } catch (e) {
+        bytes = null;
+      }
+      if (!bytes || bytes.length < 12) continue;
+      const parsed = await parseFontKerningTables(bytes, candidate.format);
+      if (parsed) {
+        const [weightMin, weightMax] = parseCssWeightRange(face.weight);
+        return {
+          weightMin,
+          weightMax,
+          style: normalizeCssFontStyle(face.style),
+          data: parsed,
+        };
+      }
+    }
+    return null;
+  }
+
   function glyphWorkerMain() {
     const measureCtx = new OffscreenCanvas(1, 1).getContext("2d");
     const rasterCanvas = new OffscreenCanvas(1, 1);
@@ -2483,17 +3912,98 @@ Enjoy!! :D
       return false;
     }
 
+    const fontFaceEntries = new Map();
+
+    function collectTransferables(faces) {
+      const seen = new Set();
+      const transfer = [];
+      const addBuf = (arr) => {
+        if (arr && arr.buffer && !seen.has(arr.buffer)) {
+          seen.add(arr.buffer);
+          transfer.push(arr.buffer);
+        }
+      };
+      for (const face of faces) {
+        const d = face.data;
+        if (!d) continue;
+        addBuf(d.directLeft);
+        addBuf(d.directRight);
+        addBuf(d.directKern);
+        addBuf(d.coveredCps);
+        for (const ct of d.classTables) {
+          addBuf(ct.leftChars);
+          addBuf(ct.leftClasses);
+          addBuf(ct.rightChars);
+          addBuf(ct.rightClasses);
+          addBuf(ct.matrix);
+          addBuf(ct.spC1);
+          addBuf(ct.spC2);
+          addBuf(ct.spVal);
+        }
+      }
+      return transfer;
+    }
+
+    async function extractWorkerFontKerning(fontId, append) {
+      const entries = fontFaceEntries.get(fontId);
+      if (!entries || !entries.length) return;
+      const anyLoaded = entries.some(
+        (e) => e.fontFace && e.fontFace.status === "loaded"
+      );
+      const targets = entries.filter(
+        (e) =>
+          !e.parsed &&
+          (!anyLoaded || !e.fontFace || e.fontFace.status === "loaded")
+      );
+      if (!targets.length) return;
+      const parsedFaces = [];
+      for (const entry of targets) {
+        entry.parsed = true;
+        const buf = entry.buffer;
+        entry.buffer = null;
+        const res = await extractFaceKerningFromSource(
+          entry.descriptor,
+          entry.prefetchedUrl,
+          buf
+        );
+        if (res) parsedFaces.push(res);
+      }
+      if (!parsedFaces.length && append) return;
+      const transfer = collectTransferables(parsedFaces);
+      self.postMessage(
+        {
+          t: "fontKerning",
+          id: fontId,
+          faces: parsedFaces,
+          append: !!append,
+        },
+        transfer
+      );
+    }
+
     async function registerFont(message) {
       let added = 0;
+      const entries = [];
       for (const face of message.faces) {
         // decode base64-encoded font data to fix Edge crashes
         // small performance cost, sadly, but it's better than nothing
         // also thank you doodles :D
+        const urlMatch = face.src.match(
+          /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)/i
+        );
+        const firstUrl = urlMatch
+          ? urlMatch[1] !== undefined
+            ? urlMatch[1]
+            : urlMatch[2] !== undefined
+              ? urlMatch[2]
+              : urlMatch[3]
+          : null;
         const base64 = face.src.match(/;base64,([^"')]+)/)?.[1];
-        const source = base64 ? Uint8Array.fromBase64(base64).buffer : face.src;
+        const source = base64 ? decodeBase64ToBytes(base64).buffer : face.src;
 
+        let fontFace = null;
         try {
-          const fontFace = new FontFace(message.id, source, {
+          fontFace = new FontFace(message.id, source, {
             weight: face.weight,
             style: face.style,
             stretch: face.stretch,
@@ -2503,7 +4013,15 @@ Enjoy!! :D
           self.fonts.add(fontFace);
           added++;
         } catch (e) {}
+        entries.push({
+          descriptor: face,
+          fontFace,
+          prefetchedUrl: base64 ? firstUrl : null,
+          buffer: source instanceof ArrayBuffer ? source : null,
+          parsed: !!message.skipKerning,
+        });
       }
+      fontFaceEntries.set(message.id, entries);
       let ok = false;
       if (message.faces.length === 0) {
         ok = fontIsRendering(message.id);
@@ -2519,6 +4037,18 @@ Enjoy!! :D
         id: message.id,
         ok,
       });
+      if (!message.skipKerning && entries.length) {
+        extractWorkerFontKerning(message.id, false);
+      }
+    }
+
+    async function checkFontCoverage(message) {
+      if (!message.chars) return;
+      const spec = '16px "' + message.id + '"';
+      try {
+        await self.fonts.load(spec, message.chars);
+      } catch (e) {}
+      extractWorkerFontKerning(message.id, true);
     }
 
     async function rasterBatch(message) {
@@ -2604,6 +4134,7 @@ Enjoy!! :D
       const message = event.data;
       if (!message) return;
       if (message.t === "font") registerFont(message);
+      else if (message.t === "fontCoverage") checkFontCoverage(message);
       else if (message.t === "raster") rasterBatch(message);
     };
 
@@ -2822,6 +4353,345 @@ Enjoy!! :D
     }
   }
 
+  const fontKerningStore = new Map();
+  const fontKerningResolvedCache = new Map();
+  const fontKerningPending = new Set();
+  const fontKerningParsedFaceKeys = new Map();
+
+  function normalizeUnicodeRangeKey(range) {
+    return String(range || "U+0-10FFFF")
+      .replace(/U\+0*([0-9A-Fa-f]+)/g, "u+$1")
+      .replace(/\s+/g, "")
+      .toLowerCase();
+  }
+
+  function faceDescriptorKey(face) {
+    return (
+      (face.weight || "normal") +
+      "\u0001" +
+      (face.style || "normal") +
+      "\u0001" +
+      normalizeUnicodeRangeKey(face.unicodeRange) +
+      "\u0001" +
+      (face.src || "")
+    );
+  }
+
+  function hydrateKerningFace(rawFace) {
+    const d = rawFace.data;
+    let direct = null;
+    if (d.directLeft && d.directLeft.length > 0) {
+      direct = new Map();
+      const left = d.directLeft;
+      const right = d.directRight;
+      const kern = d.directKern;
+      for (let i = 0; i < left.length; i++) {
+        const cp1 = left[i];
+        let inner = direct.get(cp1);
+        if (!inner) {
+          inner = new Map();
+          direct.set(cp1, inner);
+        }
+        inner.set(right[i], kern[i]);
+      }
+    }
+    const classTables = [];
+    if (d.classTables && d.classTables.length > 0) {
+      for (let i = 0; i < d.classTables.length; i++) {
+        const rawCt = d.classTables[i];
+        const leftMap = new Map();
+        for (let k = 0; k < rawCt.leftChars.length; k++) {
+          leftMap.set(rawCt.leftChars[k], rawCt.leftClasses[k]);
+        }
+        const rightMap = new Map();
+        for (let k = 0; k < rawCt.rightChars.length; k++) {
+          rightMap.set(rawCt.rightChars[k], rawCt.rightClasses[k]);
+        }
+        let sparse = null;
+        if (!rawCt.matrix && rawCt.spC1) {
+          sparse = new Map();
+          for (let k = 0; k < rawCt.spC1.length; k++) {
+            const c1 = rawCt.spC1[k];
+            let row = sparse.get(c1);
+            if (!row) {
+              row = new Map();
+              sparse.set(c1, row);
+            }
+            row.set(rawCt.spC2[k], rawCt.spVal[k]);
+          }
+        }
+        classTables.push({
+          leftMap,
+          rightMap,
+          c2Count: rawCt.c2Count,
+          hasCol0: !!rawCt.hasCol0,
+          matrix: rawCt.matrix || null,
+          sparse,
+        });
+      }
+    }
+    const asciiMask = new Uint8Array(32);
+    const coveredCps = d.coveredCps || new Uint32Array(0);
+    for (let i = 0; i < coveredCps.length; i++) {
+      const cp = coveredCps[i];
+      if (cp >= 256) break;
+      asciiMask[cp >>> 3] |= 1 << (cp & 7);
+    }
+    return {
+      weightMin: rawFace.weightMin,
+      weightMax: rawFace.weightMax,
+      style: rawFace.style,
+      direct,
+      classTables,
+      asciiMask,
+      coveredCps,
+      hasPairs: !!d.hasPairs,
+    };
+  }
+
+  function faceHasCodePoint(face, cp) {
+    if (cp < 0) return false;
+    if (cp < 256) {
+      return (face.asciiMask[cp >>> 3] & (1 << (cp & 7))) !== 0;
+    }
+    const arr = face.coveredCps;
+    let lo = 0;
+    let hi = arr.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const v = arr[mid];
+      if (v === cp) return true;
+      if (v < cp) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    return false;
+  }
+
+  function lookupSingleFaceKerningEm(face, cp1, cp2) {
+    if (face.direct) {
+      const inner = face.direct.get(cp1);
+      if (inner) {
+        const val = inner.get(cp2);
+        if (val !== undefined) return val;
+      }
+    }
+    const tables = face.classTables;
+    for (let i = 0; i < tables.length; i++) {
+      const ct = tables[i];
+      const c1 = ct.leftMap.get(cp1);
+      if (c1 === undefined) continue;
+      let c2 = ct.rightMap.get(cp2);
+      if (c2 === undefined) {
+        if (ct.hasCol0 && faceHasCodePoint(face, cp2)) c2 = 0;
+        else continue;
+      }
+      if (ct.matrix) {
+        const val = ct.matrix[c1 * ct.c2Count + c2];
+        if (val !== 0) return val;
+      } else if (ct.sparse) {
+        const row = ct.sparse.get(c1);
+        if (row) {
+          const val = row.get(c2);
+          if (val) return val;
+        }
+      }
+    }
+    return 0;
+  }
+
+  function resolveFontKerningFaces(fontId, weightStr, styleStr) {
+    const norm = normalizeFontFamilyName(fontId);
+    const faces = fontKerningStore.get(norm);
+    if (!faces) return null;
+    if (!faces.length) return faces;
+    const wantedWeight =
+      weightStr === "bold"
+        ? 700
+        : weightStr === "normal"
+          ? 400
+          : Number(weightStr) || 400;
+    const wantedStyle = normalizeCssFontStyle(styleStr);
+    const cacheKey = norm + "\u0001" + wantedWeight + "\u0001" + wantedStyle;
+    const cached = fontKerningResolvedCache.get(cacheKey);
+    if (cached) return cached;
+    let bestStyleScore = Infinity;
+    let bestWeightDist = Infinity;
+    let matched = [];
+    for (let i = 0; i < faces.length; i++) {
+      const f = faces[i];
+      const sScore =
+        f.style === wantedStyle
+          ? 0
+          : f.style === "oblique" && wantedStyle === "italic"
+            ? 1
+            : 2;
+      const wDist =
+        wantedWeight >= f.weightMin && wantedWeight <= f.weightMax
+          ? 0
+          : Math.min(
+              Math.abs(wantedWeight - f.weightMin),
+              Math.abs(wantedWeight - f.weightMax)
+            );
+      if (
+        sScore < bestStyleScore ||
+        (sScore === bestStyleScore && wDist < bestWeightDist)
+      ) {
+        bestStyleScore = sScore;
+        bestWeightDist = wDist;
+        matched = [f];
+      } else if (sScore === bestStyleScore && wDist === bestWeightDist) {
+        matched.push(f);
+      }
+    }
+    fontKerningResolvedCache.set(cacheKey, matched);
+    return matched;
+  }
+
+  function lookupFontKerningPair(faces, cp1, cp2) {
+    for (let i = 0; i < faces.length; i++) {
+      const f = faces[i];
+      const eff1 = cp1 === 0x00A0 && !faceHasCodePoint(f, 0x00A0) ? 0x0020 : cp1;
+      const eff2 = cp2 === 0x00A0 && !faceHasCodePoint(f, 0x00A0) ? 0x0020 : cp2;
+      if (faceHasCodePoint(f, eff1) && faceHasCodePoint(f, eff2)) {
+        return {
+          covered: true,
+          kernEm: f.hasPairs ? lookupSingleFaceKerningEm(f, eff1, eff2) : 0,
+        };
+      }
+    }
+    return null;
+  }
+
+  function hasParsedFontKerning(fontId) {
+    return fontKerningStore.has(normalizeFontFamilyName(fontId));
+  }
+
+  function storeFontKerningResult(fontId, rawFaces, append) {
+    const norm = normalizeFontFamilyName(fontId);
+    const hydrated = rawFaces.map(hydrateKerningFace);
+    if (append && fontKerningStore.has(norm)) {
+      const existing = fontKerningStore.get(norm);
+      for (let i = 0; i < hydrated.length; i++) existing.push(hydrated[i]);
+    } else {
+      fontKerningStore.set(norm, hydrated);
+    }
+    for (const key of Array.from(fontKerningResolvedCache.keys())) {
+      if (key.startsWith(norm + "\u0001")) fontKerningResolvedCache.delete(key);
+    }
+    let anyPairs = false;
+    for (let i = 0; i < hydrated.length; i++) {
+      if (hydrated[i].hasPairs) {
+        anyPairs = true;
+        break;
+      }
+    }
+    charAdvanceCache.clear();
+    soloAdvanceCache.clear();
+    if (anyPairs) requestRerenderVisibleTextTargets(fontId);
+  }
+
+  function filterLoadedFaceDescriptors(fontId, faces) {
+    if (typeof document === "undefined" || !document.fonts) return faces;
+    const norm = normalizeFontFamilyName(fontId);
+    const loadedKeys = new Set();
+    try {
+      for (const df of document.fonts) {
+        if (normalizeFontFamilyName(df.family) !== norm) continue;
+        if (df.status === "loaded") {
+          const [wMin, wMax] = parseCssWeightRange(df.weight);
+          loadedKeys.add(
+            wMin +
+              "-" +
+              wMax +
+              "\u0001" +
+              normalizeCssFontStyle(df.style) +
+              "\u0001" +
+              normalizeUnicodeRangeKey(df.unicodeRange)
+          );
+        }
+      }
+    } catch (e) {
+      return faces;
+    }
+    if (!loadedKeys.size) return faces;
+    const matched = faces.filter((face) => {
+      const [wMin, wMax] = parseCssWeightRange(face.weight);
+      const key =
+        wMin +
+        "-" +
+        wMax +
+        "\u0001" +
+        normalizeCssFontStyle(face.style) +
+        "\u0001" +
+        normalizeUnicodeRangeKey(face.unicodeRange);
+      return loadedKeys.has(key);
+    });
+    return matched.length ? matched : faces;
+  }
+
+  function scheduleMainThreadFontKerning(fontId, checkNewFaces) {
+    const norm = normalizeFontFamilyName(fontId);
+    if (!checkNewFaces && fontKerningStore.has(norm)) return;
+    if (fontKerningPending.has(norm)) return;
+    const allFaces = collectFontFaceDescriptors(fontId);
+    if (!allFaces.length) return;
+    const candidateFaces = filterLoadedFaceDescriptors(fontId, allFaces);
+    let parsedKeys = fontKerningParsedFaceKeys.get(norm);
+    if (!parsedKeys) {
+      parsedKeys = new Set();
+      fontKerningParsedFaceKeys.set(norm, parsedKeys);
+    }
+    const todo = [];
+    for (let i = 0; i < candidateFaces.length; i++) {
+      const f = candidateFaces[i];
+      const fk = faceDescriptorKey(f);
+      if (!parsedKeys.has(fk)) todo.push({ face: f, key: fk });
+    }
+    if (!todo.length) return;
+    fontKerningPending.add(norm);
+    runWhenIdle(async () => {
+      try {
+        if (!checkNewFaces && fontKerningStore.has(norm)) return;
+        const parsed = [];
+        for (let i = 0; i < todo.length; i++) {
+          if (i > 0) await new Promise((r) => setTimeout(r, 0));
+          if (!checkNewFaces && fontKerningStore.has(norm)) return;
+          todo[i] && parsedKeys.add(todo[i].key);
+          const res = await extractFaceKerningFromSource(todo[i].face, null, null);
+          if (res) parsed.push(res);
+        }
+        if (!checkNewFaces && fontKerningStore.has(norm)) return;
+        if (parsed.length || !checkNewFaces) {
+          storeFontKerningResult(fontId, parsed, !!checkNewFaces);
+        }
+      } catch (e) {
+      } finally {
+        fontKerningPending.delete(norm);
+      }
+    }, 80);
+  }
+
+  function schedulePendingMainThreadKerning() {
+    for (const fontId of loadedDocumentFonts) {
+      if (!hasParsedFontKerning(fontId)) {
+        scheduleMainThreadFontKerning(fontId, false);
+      }
+    }
+  }
+
+  function notifyWorkerFontCoverage(fontId, chars) {
+    if (!glyphWorkerUsable() || !chars) return;
+    if (!glyphWorker.fontStates.has(fontId)) {
+      registerWorkerFont(fontId);
+      return;
+    }
+    glyphWorker.worker.postMessage({
+      t: "fontCoverage",
+      id: fontId,
+      chars,
+    });
+  }
+
   function registerWorkerFont(fontId) {
     if (!glyphWorkerUsable() || glyphWorker.fontStates.has(fontId)) return;
     const faces = collectFontFaceDescriptors(fontId);
@@ -2834,6 +4704,7 @@ Enjoy!! :D
       t: "font",
       id: fontId,
       faces,
+      skipKerning: hasParsedFontKerning(fontId),
     });
   }
 
@@ -2869,6 +4740,7 @@ Enjoy!! :D
     glyphWorker.fontStates.clear();
     releaseGlyphWorkerResources();
     flushAllGlyphWaiters();
+    schedulePendingMainThreadKerning();
   }
 
   function destroyGlyphWorker() {
@@ -2987,6 +4859,10 @@ Enjoy!! :D
       );
       if (message.ok && message.id === defaultBaseStyle().font)
         prewarmDefaultGlyphs();
+    } else if (message.t === "fontKerning") {
+      if (Array.isArray(message.faces)) {
+        storeFontKerningResult(message.id, message.faces, !!message.append);
+      }
     } else if (message.t === "rastered") {
       receiveWorkerGlyphs(message);
     }
@@ -3007,6 +4883,30 @@ Enjoy!! :D
     try {
       const source =
         computeGlyphBox.toString() +
+        "\n" +
+        decodeBase64ToBytes.toString() +
+        "\n" +
+        classifyFontFormat.toString() +
+        "\n" +
+        parseFontSrcCandidates.toString() +
+        "\n" +
+        parseCssWeightRange.toString() +
+        "\n" +
+        normalizeCssFontStyle.toString() +
+        "\n" +
+        inflateRawBytes.toString() +
+        "\n" +
+        inflateZlibBytes.toString() +
+        "\n" +
+        decompressBrotliBytes.toString() +
+        "\n" +
+        decompressWoff2Stream.toString() +
+        "\n" +
+        extractSfntTablesFromBytes.toString() +
+        "\n" +
+        parseFontKerningTables.toString() +
+        "\n" +
+        extractFaceKerningFromSource.toString() +
         "\n(" +
         glyphWorkerMain.toString() +
         ")();";
@@ -3032,6 +4932,8 @@ Enjoy!! :D
     glyphWorker.enabled = Scratch.Cast.toBoolean(enabled);
     if (glyphWorker.enabled && glyphWorker.ready) {
       for (const fontId of loadedDocumentFonts) registerWorkerFont(fontId);
+    } else if (!glyphWorker.enabled) {
+      schedulePendingMainThreadKerning();
     }
   }
 
@@ -4025,6 +5927,8 @@ Enjoy!! :D
 
   const charAdvanceCache = new Map();
   const charAdvanceCacheLimit = 4000;
+  const soloAdvanceCache = new Map();
+  const soloAdvanceCacheLimit = 4000;
 
   function charAdvanceCacheKey(fontStyle, letterSpacing, prevChar, char) {
     return (
@@ -4038,6 +5942,50 @@ Enjoy!! :D
       "\u0001" +
       char
     );
+  }
+
+  function soloAdvanceCacheKey(fontStyle, char) {
+    return (
+      fontStyle.styleHash +
+      "\u0001" +
+      fontStyle["font-size"] +
+      "\u0001" +
+      char
+    );
+  }
+
+  function singleSimpleCodePoint(ch) {
+    const len = ch.length;
+    if (len === 0 || len > 2) return -1;
+    const cp = ch.codePointAt(0);
+    if (cp <= 0xFFFF ? len !== 1 : len !== 2) return -1;
+    if (
+      (cp >= 0x0600 && cp <= 0x109F) ||
+      (cp >= 0x1100 && cp <= 0x11FF) ||
+      (cp >= 0x1780 && cp <= 0x18AF) ||
+      (cp >= 0xA800 && cp <= 0xABFF) ||
+      (cp >= 0xFB50 && cp <= 0xFEFF)
+    ) {
+      return -1;
+    }
+    if (isEmojiChar(ch)) return -1;
+    return cp;
+  }
+
+  function getSoloAdvanceWidth(measureCtx, fontStyle, ch, localCache) {
+    let w = localCache.get(ch);
+    if (w !== undefined) return w;
+    const key = soloAdvanceCacheKey(fontStyle, ch);
+    w = soloAdvanceCache.get(key);
+    if (w === undefined) {
+      w = measureCtx.measureText(ch).width;
+      if (soloAdvanceCache.size >= soloAdvanceCacheLimit) {
+        soloAdvanceCache.delete(soloAdvanceCache.keys().next().value);
+      }
+      soloAdvanceCache.set(key, w);
+    }
+    localCache.set(ch, w);
+    return w;
   }
 
   function brokenNbspSpaceAdvance(measureCtx) {
@@ -4075,6 +6023,15 @@ Enjoy!! :D
       measureCtx.textBaseline = "alphabetic";
       const spacing = letterSpacing || 0;
       const soloWidths = new Map();
+      const fontId = fontIdFromCss(run.fontStyle["font-family"]);
+      const kerningFaces = fontId
+        ? resolveFontKerningFaces(
+            fontId,
+            run.fontStyle["font-weight"],
+            run.fontStyle["font-style"]
+          )
+        : null;
+      const fontSize = run.fontStyle["font-size"];
       let nbspReplacementAdvance;
       for (let m = 0; m < missing.length; m++) {
         const { prevCh, ch } = missing[m];
@@ -4083,17 +6040,43 @@ Enjoy!! :D
           nbspReplacementAdvance = brokenNbspSpaceAdvance(measureCtx);
         }
         if (ch === "\u00A0" && nbspReplacementAdvance !== null) {
-          advance = nbspReplacementAdvance + spacing;
-        } else if (prevCh === undefined) {
-          advance = measureCtx.measureText(ch).width + spacing;
-        } else {
-          let prevWidth = soloWidths.get(prevCh);
-          if (prevWidth === undefined) {
-            prevWidth = measureCtx.measureText(prevCh).width;
-            soloWidths.set(prevCh, prevWidth);
+          let kernPx = 0;
+          if (prevCh !== undefined && kerningFaces !== null) {
+            const prevCp = singleSimpleCodePoint(prevCh);
+            if (prevCp >= 0) {
+              const pairInfo = lookupFontKerningPair(kerningFaces, prevCp, 0x0020);
+              if (pairInfo) kernPx = pairInfo.kernEm * fontSize;
+            }
           }
-          const pairWidth = measureCtx.measureText(prevCh + ch).width;
-          advance = pairWidth - prevWidth + spacing;
+          advance = nbspReplacementAdvance + kernPx + spacing;
+        } else if (prevCh === undefined) {
+          advance =
+            getSoloAdvanceWidth(measureCtx, run.fontStyle, ch, soloWidths) +
+            spacing;
+        } else {
+          let pairInfo = null;
+          if (kerningFaces !== null) {
+            const prevCp = singleSimpleCodePoint(prevCh);
+            const cp = singleSimpleCodePoint(ch);
+            if (prevCp >= 0 && cp >= 0) {
+              pairInfo = lookupFontKerningPair(kerningFaces, prevCp, cp);
+            }
+          }
+          if (pairInfo) {
+            advance =
+              getSoloAdvanceWidth(measureCtx, run.fontStyle, ch, soloWidths) +
+              pairInfo.kernEm * fontSize +
+              spacing;
+          } else {
+            const prevWidth = getSoloAdvanceWidth(
+              measureCtx,
+              run.fontStyle,
+              prevCh,
+              soloWidths
+            );
+            const pairWidth = measureCtx.measureText(prevCh + ch).width;
+            advance = pairWidth - prevWidth + spacing;
+          }
         }
         if (charAdvanceCache.size >= charAdvanceCacheLimit) {
           charAdvanceCache.delete(charAdvanceCache.keys().next().value);
@@ -6503,7 +8486,6 @@ Enjoy!! :D
       lineBounds,
       lineHasArrangement,
       lineVerticalOffsets,
-      lineHeights,
       lineCenterBases,
       lineSoftWrapped,
       lineVerticalOriginOffset,
@@ -6681,6 +8663,7 @@ Enjoy!! :D
       -minCharacterY - effectiveMaxHeight / 2 + characterGrace,
       maxCharacterY - effectiveMaxHeight / 2 + characterGrace
     );
+    const isAnchored = state.verticalAnchor !== "center";
     if (state.textBackground.enabled) {
       const backgroundReach =
         Math.max(0, Scratch.Cast.toNumber(state.textBackground.padding)) +
@@ -6690,18 +8673,22 @@ Enjoy!! :D
       padY = Math.max(
         padY,
         backgroundReach +
-          (state.growDownwardOnly ? heightOverflow : heightOverflow / 2)
+          (isAnchored ? heightOverflow : heightOverflow / 2)
       );
     }
 
     const docW = Math.ceil(effectiveMaxWidth + padX * 2);
-    const docH = Math.ceil(effectiveMaxHeight + padY * 2);
+    const docH = Math.ceil(
+      (isAnchored
+        ? Math.max(effectiveMaxHeight, totalHeight)
+        : effectiveMaxHeight) +
+        padY * 2
+    );
 
     const originX = docW / 2;
-    const originY = state.growDownwardOnly ? padY + totalHeight / 2 : docH / 2;
-    const firstLineHeight = lineHeights.length ? lineHeights[0] : lineHeight;
-    const anchorY = state.growDownwardOnly
-      ? padY + firstLineHeight / 2
+    const originY = isAnchored ? padY + totalHeight / 2 : docH / 2;
+    const anchorY = isAnchored
+      ? padY + getVerticalAnchorOffset(state, layout, lineHeight)
       : originY;
 
     let textBoxOffsetX = 0;
@@ -6739,7 +8726,7 @@ Enjoy!! :D
       "\u0004" +
       docH +
       "\u0004" +
-      (state.growDownwardOnly ? 1 : 0);
+      anchorY;
     const paintOpsKey =
       geometryKey +
       "\u0004" +
@@ -6778,7 +8765,7 @@ Enjoy!! :D
         const box = charBoxes[index];
         if (box) {
           box.x = op.x - originX;
-          box.y = originY - op.y;
+          box.y = anchorY - op.y;
         }
       }
       state.animationDirtyIndices.clear();
@@ -6961,7 +8948,7 @@ Enjoy!! :D
             box.width = pos.advance;
             box.height = rc.size * (rc.dimensionScaleY || 1);
             box.x = charCenterX - originX;
-            box.y = originY - charCenterY;
+            box.y = anchorY - charCenterY;
           }
         }
       }
@@ -6979,13 +8966,16 @@ Enjoy!! :D
       state.drawableWidth = docW;
       state.drawableHeight = docH;
 
-      const fingerprint = fingerprintPaintOps(
-        paintOps,
-        docW,
-        docH,
-        state.align,
-        layout.dimensions
-      );
+      const fingerprint =
+        (fingerprintPaintOps(
+          paintOps,
+          docW,
+          docH,
+          state.align,
+          layout.dimensions
+        ) *
+          33) ^
+        Math.round(anchorY * destScale * 4);
       if (fingerprint === state.paintFingerprint && state.skinId !== null) {
         state.paintDirty = false;
         return;
@@ -7300,8 +9290,12 @@ Enjoy!! :D
           loadedDocumentFonts.add(fontId);
           invalidateGlyphCacheForFamily(cssFontFamily(fontId));
           charAdvanceCache.clear();
+          soloAdvanceCache.clear();
           requestRerenderVisibleTextTargets(fontId);
           registerWorkerFont(fontId);
+          if (!glyphWorker.enabled || glyphWorker.failed || !glyphWorker.worker) {
+            scheduleMainThreadFontKerning(fontId, false);
+          }
         } else if (attempt < fontLoadMaxRetries) {
           setTimeout(
             () => ensureDocumentFont(fontId, attempt + 1),
@@ -7351,7 +9345,13 @@ Enjoy!! :D
           if (!discovered) return;
           invalidateGlyphCacheForFamily(cssFontFamily(fontId));
           charAdvanceCache.clear();
+          soloAdvanceCache.clear();
           requestRerenderVisibleTextTargets(fontId);
+          if (glyphWorkerUsable()) {
+            notifyWorkerFontCoverage(fontId, chars);
+          } else if (!glyphWorker.enabled || glyphWorker.failed || !glyphWorker.worker) {
+            scheduleMainThreadFontKerning(fontId, true);
+          }
         });
     }
   }
@@ -11162,6 +13162,17 @@ Enjoy!! :D
             },
           },
           {
+            opcode: "getKerningValues",
+            blockType: Scratch.BlockType.REPORTER,
+            text: Scratch.translate("kerning values (px) for [GLYPHS]"),
+            arguments: {
+              GLYPHS: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "AV",
+              },
+            },
+          },
+          {
             opcode: "setAlign",
             blockType: Scratch.BlockType.COMMAND,
             text: Scratch.translate("align text [ALIGN]"),
@@ -11293,6 +13304,29 @@ Enjoy!! :D
                 type: Scratch.ArgumentType.STRING,
                 menu: "ONOFF",
                 defaultValue: "off",
+              },
+            },
+          },
+          {
+            opcode: "setVerticalTextAnchor",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("vertical text anchor [ANCHOR]"),
+            arguments: {
+              ANCHOR: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "VERTICAL_ANCHOR",
+                defaultValue: "top",
+              },
+            },
+          },
+          {
+            opcode: "setVerticalAnchorLine",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("vertically anchor text to line [LINE]"),
+            arguments: {
+              LINE: {
+                type: Scratch.ArgumentType.NUMBER,
+                defaultValue: 1,
               },
             },
           },
@@ -13259,6 +15293,9 @@ Enjoy!! :D
           ALIGN: {
             items: ["left", "center", "right", "justify"],
           },
+          VERTICAL_ANCHOR: {
+            items: ["top", "center", "bottom"],
+          },
           STYLE: {
             items: ["bold", "italic", "underline", "strikethrough"],
           },
@@ -13641,6 +15678,47 @@ Enjoy!! :D
       return buildFontMenuItems();
     }
 
+    getKerningValues(args, util) {
+      const glyphs = Array.from(Scratch.Cast.toString(args.GLYPHS));
+      if (glyphs.length < 2) return "[]";
+
+      const style = getState(util.target).baseStyle;
+      const fontStyle = shapingFontStyle(style);
+      const fontId = fontIdFromCss(fontStyle["font-family"]);
+      if (fontId) ensureDocumentFont(fontId);
+
+      const faces = fontId
+        ? resolveFontKerningFaces(
+            fontId,
+            fontStyle["font-weight"],
+            fontStyle["font-style"]
+          )
+        : null;
+
+      const values = [];
+      for (let i = 1; i < glyphs.length; i++) {
+        const previous = glyphs[i - 1];
+        const current = glyphs[i];
+        let value = 0;
+
+        if (previous !== "\n" && current !== "\n" && faces !== null) {
+          const previousCodePoint = singleSimpleCodePoint(previous);
+          const currentCodePoint = singleSimpleCodePoint(current);
+          if (previousCodePoint >= 0 && currentCodePoint >= 0) {
+            const pairInfo = lookupFontKerningPair(
+              faces,
+              previousCodePoint,
+              currentCodePoint
+            );
+            if (pairInfo) value = pairInfo.kernEm * style.size;
+          }
+        }
+
+        values.push(value);
+      }
+      return JSON.stringify(values);
+    }
+
     getSpriteMenuItems() {
       const items = [
         {
@@ -14015,10 +16093,32 @@ Enjoy!! :D
 
     setGrowDownwardOnly(args, util) {
       const state = getState(util.target);
-      const growDownwardOnly =
+      const enabled =
         Scratch.Cast.toString(args.ENABLED).toLowerCase() === "on";
-      if (state.growDownwardOnly === growDownwardOnly) return;
-      state.growDownwardOnly = growDownwardOnly;
+      const anchor = enabled ? "line" : "center";
+      if (state.verticalAnchor === anchor && state.verticalAnchorLine === 1)
+        return;
+      state.verticalAnchor = anchor;
+      state.verticalAnchorLine = 1;
+      schedulePaint(util.target, state);
+    }
+
+    setVerticalTextAnchor(args, util) {
+      const state = getState(util.target);
+      const anchor = Scratch.Cast.toString(args.ANCHOR).toLowerCase();
+      if (!["top", "center", "bottom"].includes(anchor)) return;
+      if (state.verticalAnchor === anchor) return;
+      state.verticalAnchor = anchor;
+      schedulePaint(util.target, state);
+    }
+
+    setVerticalAnchorLine(args, util) {
+      const state = getState(util.target);
+      const line = Math.round(Scratch.Cast.toNumber(args.LINE)) || 1;
+      if (state.verticalAnchor === "line" && state.verticalAnchorLine === line)
+        return;
+      state.verticalAnchor = "line";
+      state.verticalAnchorLine = line;
       schedulePaint(util.target, state);
     }
 
@@ -15223,7 +17323,7 @@ Enjoy!! :D
       const target =
         util && util.target
           ? util.target
-          : runtime.getEditingTarget && runtime.getEditingTarget();
+          : runtime.getEditingTarget();
       if (!target) return 0;
       flushRenderIfDirty(target);
       return getExactTextDimensionsForTarget(target).width;
@@ -15233,7 +17333,7 @@ Enjoy!! :D
       const target =
         util && util.target
           ? util.target
-          : runtime.getEditingTarget && runtime.getEditingTarget();
+          : runtime.getEditingTarget();
       if (!target) return 0;
       flushRenderIfDirty(target);
       return getExactTextDimensionsForTarget(target).height;

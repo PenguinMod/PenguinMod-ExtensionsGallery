@@ -1,57 +1,42 @@
-<?xml version="1.0" encoding="UTF-8" standalone="no"?>
-<!-- Created with Inkscape (http://www.inkscape.org/) -->
-
-<svg
-   width="600"
-   height="300"
-   viewBox="0 0 600 299.99998"
-   version="1.1"
-   id="svg5"
-   xmlns="http://www.w3.org/2000/svg"
-   xmlns:svg="http://www.w3.org/2000/svg">
-  <defs
-     id="defs2" />
-  <g
-     id="layer1">
-    <rect
-       style="fill:#ff6600"
-       id="rect163"
-       width="620.58826"
-       height="325"
-       x="-7.3529406"
-       y="-14.705881" />
-    <g
-       id="g1172"
-       transform="translate(24.264699,-28.67647)">
-      <rect
-         style="fill:#ffffff"
-         id="rect217"
-         width="186.76471"
-         height="194.11765"
-         x="182.35294"
-         y="79.411766" />
-      <rect
-         style="fill:#000000"
-         id="rect219"
-         width="44.117645"
-         height="97.058823"
-         x="216.17647"
-         y="79.411766" />
-      <rect
-         style="fill:#000000;stroke-width:0.883641"
-         id="rect221"
-         width="41.911747"
-         height="97.058815"
-         x="287.5"
-         y="79.411766" />
-      <path
-         style="fill:#000000;stroke:#000000;stroke-width:7.04882;stroke-dasharray:none;stroke-opacity:1"
-         d="m 308.45587,176.47058 c -1e-5,214.70589 0,0 0,0 z"
-         id="path1115" />
-      <path
-         style="fill:#000000;stroke:#000000;stroke-width:7.04882;stroke-dasharray:none;stroke-opacity:1"
-         d="m 238.2353,176.47058 c -1e-5,214.70589 0,0 0,0 z"
-         id="path340" />
-    </g>
-  </g>
+<svg width="300" height="150" viewBox="0 0 300 150" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g clip-path="url(#clip0_1308_2)">
+<rect width="300" height="150" fill="#FF6200"/>
+<rect width="300" height="150" fill="url(#pattern0_1308_2)"/>
+<rect width="300" height="150" fill="url(#pattern1_1308_2)"/>
+<rect x="100.5" y="25.5" width="99" height="99" fill="white" stroke-width="3" stroke="#DF4E00"/>
+<rect x="102" y="27" width="96" height="12" fill="#DADADA"/>
+<rect x="122" y="27" width="22" height="50" fill="#111111"/>
+<rect x="156" y="27" width="22" height="50" fill="#111111"/>
+<rect x="122" y="27" width="22" height="12" fill="black"/>
+<rect x="156" y="27" width="22" height="12" fill="black"/>
+<rect x="164" y="77" width="6" height="46" fill="#111111"/>
+<rect x="130" y="77" width="6" height="46" fill="#111111"/>
+</g>
+<defs>
+<clipPath id="clip0_1308_2">
+<rect width="300" height="150" fill="white"/>
+</clipPath>
+<pattern id="pattern0_1308_2" patternUnits="userSpaceOnUse" patternTransform="matrix(136 0 0 85.7391 133 53.5652)" preserveAspectRatio="none" viewBox="0 0 136 85.7391" width="1" height="1">
+<use xlink:href="#pattern0_1308_2_inner" transform="translate(0 -85.7391)"/>
+<use xlink:href="#pattern0_1308_2_inner" transform="translate(68.0001 -42.8696)"/>
+<g id="pattern0_1308_2_inner">
+<ellipse cx="27.3477" cy="30.6739" rx="6.65217" ry="4.80435" fill="#FF9A52"/>
+<rect x="28.0869" y="9.60864" width="5.91304" height="19.9565" fill="#FF9A52"/>
+<ellipse cx="6.65217" cy="38.0652" rx="6.65217" ry="4.80435" fill="#FF9A52"/>
+<rect x="7.39136" y="15.5217" width="5.91304" height="21.4348" fill="#FF9A52"/>
+<path d="M7.39136 7.10702L34.0001 0V11.3712L7.39136 18.4783V7.10702Z" fill="#FF9A52"/>
+</g>
+<use xlink:href="#pattern0_1308_2_inner" transform="translate(68.0001 42.8696)"/>
+</pattern><pattern id="pattern1_1308_2" patternUnits="userSpaceOnUse" patternTransform="matrix(204 0 0 128.609 133 53.5652)" preserveAspectRatio="none" viewBox="0 0 204 128.609" width="1" height="1">
+<use xlink:href="#pattern1_1308_2_inner" transform="translate(0 -128.609)"/>
+<use xlink:href="#pattern1_1308_2_inner" transform="translate(102 -64.3043)"/>
+<g id="pattern1_1308_2_inner">
+<ellipse cx="27.3477" cy="30.6739" rx="6.65217" ry="4.80435" fill="#DF4E00"/>
+<rect x="28.0869" y="9.60864" width="5.91304" height="19.9565" fill="#DF4E00"/>
+<ellipse cx="6.65217" cy="38.0652" rx="6.65217" ry="4.80435" fill="#DF4E00"/>
+<rect x="7.39136" y="15.5217" width="5.91304" height="21.4348" fill="#DF4E00"/>
+<path d="M7.39136 7.10702L34.0001 0V11.3712L7.39136 18.4783V7.10702Z" fill="#DF4E00"/>
+</g>
+<use xlink:href="#pattern1_1308_2_inner" transform="translate(102 64.3043)"/>
+</pattern></defs>
 </svg>

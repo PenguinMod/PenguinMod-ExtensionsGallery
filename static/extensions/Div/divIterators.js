@@ -1298,7 +1298,7 @@
             return IteratorType.toIterator(ITER1).zip(IteratorType.toIterator(ITER2))
         }
         iterAdapterCross({ITER1, ITER2}) {
-            return IteratorType.toIterator(ITER1).cross(ITER2)
+            return IteratorType.toIterator(ITER1).cross(IteratorType.toIterator(ITER2))
         }
         
         iterAdapterInspect() {

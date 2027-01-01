@@ -143,7 +143,7 @@ export default [
         banner: "GermanCodeEngineer/TestRunnerBanner.svg",
         creator: "GermanCodeEngineer",
         isGitHub: true, 
-        tags: ["utility", "tests", "testing", "errors", "debugging", "asserting", "assertions", "development", "control"],
+        tags: ["utility", "tests", "debugging", "control"],
     },
     {
         name: "Doodle Recognition",

@@ -655,6 +655,15 @@ export default [
         documentation: "WebAssembly",
         unstableReason: "Contains WebAssembly features that are not yet supported in all browsers.",
     },
+        {
+        name: "Information and Stuff",
+        description: "An extension for retrieving information from your project, device, browser, and more.",
+        code: "nevel-lop/Information and Stuff.js",
+        banner: "nevel-lop/Information and Stuff.svg",
+        creator: "Nevel-lop",
+        creatorAlias: "Nevel",
+        isGitHub: true,
+    },
     /*{
         name: "PenguinAI",
         description: "Talk to AI! Use Models like DALL-E-3, GPT, LLama, Claude, and more!",

@@ -18,6 +18,7 @@ if (isRuntimeEnv && !Scratch.extensions.unsandboxed) {
 }
 
 const {BlockType, ArgumentType, Cast} = Scratch
+const runtime = Scratch.vm.runtime
 
 /**
  * @param {string} s
@@ -88,28 +89,47 @@ class TestError extends Error {
 
 
 class TypeChecker {
-    // All custom types (using `customId`) in PM (you can access most from a reporter)
-    // (PenguinMod-Vm, PenguinMod-ExtensionsGallery, SharkPools-Extensions) (as of 14.04.2026)
-    // agBuffer (AndrewGaming587)
-    // agBufferPointer (AndrewGaming587)
+    // All custom types (using `customId`) one can get from a reporter in PM
+    // (PenguinMod-Vm, PenguinMod-ExtensionsGallery, SharkPools-Extensions) (list as of 14.04.2026, verified all are working on 01.01.2027)
+    // agBuffer (AndrewGaming587 / AndrewScripter587)
+    //         IN LIBRARY
+    // agBufferPointer (AndrewGaming587 / AndrewScripter587)
+    //         IN LIBRARY
     // canvasData (RedMan13)
+    //         EXTERNAL   - https://github.com/PenguinMod/PenguinMod-Vm/blob/develop/src/extensions/gsa_canvas/canvasData.js
     // ddeDateFormat (ddededodediamante)
+    //         EXTERNAL   - https://github.com/PenguinMod/PenguinMod-ExtensionsGallery/blob/main/static/extensions/ddededodediamante/dateFormat.js
     // ddeDateFormatV2 (ddededodediamante)
-    // divEffect (Div)
+    //         IN LIBRARY
+    // divEffect (Div) [not reporter accessible]
+    //         EXTERNAL   - https://github.com/PenguinMod/PenguinMod-ExtensionsGallery/blob/main/static/extensions/Div/divAlgEffects.js
     // divIterator (Div)
+    //         IN LIBRARY
     // dogeiscutObject (DogeisCut)
+    //         IN LIBRARY
     // dogeiscutRegularExpression (DogeisCut)
+    //         IN LIBRARY
     // dogeiscutSet (DogeisCut)
-    // externaltimer (steve0greatness)
+    //         IN LIBRARY
+    // externaltimer (steve0greatness) [not reporter accessible]
     // jwArray (jwklong)
+    //         IN LIBRARY
     // jwColor (jwklong)
+    //         IN LIBRARY
     // jwDate (jwklong)
+    //         EXTERNAL   - https://github.com/PenguinMod/PenguinMod-Vm/blob/develop/src/extensions/jwDate/index.js
     // jwLambda (jwklong)
+    //         IN LIBRARY
     // jwNum (jwklong)
+    //         EXTERNAL   - https://github.com/PenguinMod/PenguinMod-Vm/blob/develop/src/extensions/jwNum/index.js
     // jwTarget (jwklong)
+    //         IN LIBRARY
     // jwVector (jwklong)
+    //         IN LIBRARY
     // jwXML (jwklong)
+    //         IN LIBRARY
     // paintUtilsColour (Fruits555000)
+    //         EXTERNAL   - https://github.com/PenguinMod/PenguinMod-ExtensionsGallery/blob/main/static/extensions/Fruits555000/PaintUtils.js
 
     static is_agBuffer = TypeChecker._createVMTypeCheck("agBuffer")
     static is_agBufferPointer = TypeChecker._createVMTypeCheck("agBuffer", "PointerType")
@@ -134,10 +154,11 @@ class TypeChecker {
         TypeChecker._assertRuntimeEnv()
         if (runtime.ext_ddeDateFormat) {
             try {
-                const dateType = Object.getPrototypeOf(runtime.ext_ddeDateFormat.currentDate()).constructor
+                const dateType = Object.getPrototypeOf(runtime.ext_ddeDateFormat).currentDate().constructor
                 if (value instanceof dateType) return true
             } catch {}
         }
+        return false
     }
 
     /**
@@ -157,7 +178,7 @@ class TypeChecker {
 
     static is_divEffect = TypeChecker._createVMTypeCheck("divAlgEffects", "Effect")
     static is_divIterator = TypeChecker._createVMTypeCheck("divIterator")
-    static is_dogeiscutObject = TypeChecker._createVMTypeCheck("dogeiscutObject", null, "Object extension was not loaded properly.")
+    static is_dogeiscutObject = TypeChecker._createVMTypeCheck("dogeiscutObject")
     static is_dogeiscutRegularExpression = TypeChecker._createVMTypeCheck("dogeiscutRegularExpression")
     static is_dogeiscutSet = TypeChecker._createVMTypeCheck("dogeiscutSet")
 
@@ -173,7 +194,7 @@ class TypeChecker {
         return value instanceof type
     }
 
-    static is_jwArray = TypeChecker._createVMTypeCheck("jwArray", null, "Array extension was not loaded properly.")
+    static is_jwArray = TypeChecker._createVMTypeCheck("jwArray")
     static is_jwColor = TypeChecker._createVMTypeCheck("jwColor")
     static is_jwDate = TypeChecker._createVMTypeCheck("jwDate")
     static is_jwLambda = TypeChecker._createVMTypeCheck("jwLambda")
@@ -189,8 +210,8 @@ class TypeChecker {
     static is_paintUtilsColour(value) {
         TypeChecker._assertRuntimeEnv()
         try {
-            const proto = Object.getPrototypeOf(runtime.ext_fruitsPaintUtils.getColour({COLOUR_NAME: "orange"})).constructor
-            return value instanceof proto
+            const colorType = Object.getPrototypeOf(runtime.ext_fruitsPaintUtils.getColour({COLOUR_NAME: "orange"})).constructor
+            return value instanceof colorType
         } catch {
             return false
         }
@@ -207,7 +228,7 @@ class TypeChecker {
     /**
      * @param {string} typeId
      * @param {?string} [overrideTypeProperty]
-     * @param {?string} [errMsg] - optional error message if type missing
+     * @param {?string} [typeMissingErrorMsg] - optional error message if type missing
      * @returns {(value: *) => boolean}
      */
     static _createVMTypeCheck(typeId, overrideTypeProperty = null, typeMissingErrorMsg = null) {
@@ -228,6 +249,15 @@ class TypeChecker {
             }
             return value instanceof typeClass
         }
+    }
+
+    /**
+     * @param {*} value
+     * @returns {boolean}
+     */
+    static isClassicScratchValue(value) {
+        return ((value === undefined) || (value === null) ||
+        (typeof value === "boolean") || (typeof value === "number") || (typeof value === "string"))
     }
 
     /**
@@ -501,7 +531,6 @@ class TestRunner {
                         "XML (jwklong)",
                         "Canvas (RedMan13)",
                         "Paint Utils Colour (Fruits555000)",
-
                         "JavaScript Undefined",
                         "JavaScript Null",
                         "JavaScript BigInt",
@@ -786,7 +815,6 @@ class TestRunner {
 }
 
 const testRunnerInstance = new TestRunner()
-const runtime = Scratch.vm.runtime
 
 if (isRuntimeEnv) {
     const oldConvertBlock = runtime._convertBlockForScratchBlocks.bind(runtime)

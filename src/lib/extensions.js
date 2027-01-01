@@ -599,6 +599,16 @@ export default [
         isGitHub: true,
     },
     {
+        name: "Bitwise+",
+        description: "An expansion of the original Bitwise extension on TurboWarp with more functionality.",
+        code: "BurningHot687/bitsandhexa.js",
+        banner: "BurningHot687/bitsandhexa.avif",
+        creator: "BurningHot687",
+        documentation: "bitsandhexa",
+        creatorAlias: "BurningHot687",
+        isGitHub: true,
+    },
+    {
         name: "MIDI Controller",
         description: "Use a MIDI keyboard to interact with projects!",
         code: "electricfuzzball_pm/MIDI.js",

@@ -642,6 +642,16 @@ export default [
         creator: "NishiOwO",
         isGitHub: true,
     },
+        {
+        name: "Ruffle",
+        description: "Play SWF files directly inside your PenguinMod projects.",
+        code: "mateo_studios/rufflec.js",
+        banner: "mateo_studios/ruffle.svg",
+        creator: "mateo_studios",
+        isGitHub: false,
+    },
+
+
     {
         name: "WebAssembly",
         description: "A way to interface with Javascript's WebAssembly API from PenguinMod! Javascript V2 extension heavily recommended.",

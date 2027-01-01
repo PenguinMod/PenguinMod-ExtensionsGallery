@@ -307,7 +307,13 @@ class TypeChecker {
 
 class TestRunner {
     constructor () {
+        /** @type {Array<string>} */
         this._testScopes = []
+        /** @type {Object<string, {timestamp: number, index: number}>} */
+        this._testCompleteTimestamps = {} // Milliseconds since Unix epoch (UTC)
+        this._testCompleteCounter = 0
+        /** @type {Object<string, TestError|null|undefined>} */
+        this._testErrors = {}
         this.quote = quote
         this.TypeChecker = TypeChecker
         this.TestError = TestError
@@ -342,6 +348,40 @@ class TestRunner {
                     blockType: BlockType.CONDITIONAL,
                     text: 'test scope named [NAME]',
                     tooltip: 'Runs the enclosed blocks and properly reports any errors with a scopes traceback path.',
+                    arguments: {
+                        NAME: { type: ArgumentType.STRING, defaultValue: 'test for my custom block' }
+                    }
+                },
+                {
+                    opcode: 'forgetTestScopeErrors',
+                    blockType: BlockType.COMMAND,
+                    text: 'forget all test scope errors',
+                    tooltip: 'Forgets all stored test errors, so that "did last test error" and "error of last test" will not find any errors.'
+                },
+                {
+                    opcode: 'didTestRunAfterTest',
+                    blockType: BlockType.BOOLEAN,
+                    text: 'did a test named [NAME] run after test [PREVIOUS_NAME]?',
+                    tooltip: 'Returns wether a test scope with the first name has completed running after the last test scope with the second name had completed.',
+                    arguments: {
+                        NAME: { type: ArgumentType.STRING, defaultValue: 'test for my custom block' },
+                        PREVIOUS_NAME: { type: ArgumentType.STRING, defaultValue: 'test a' }
+                    }
+                },
+                {
+                    opcode: 'didTestScopeError',
+                    blockType: BlockType.BOOLEAN,
+                    text: 'did last test named [NAME] error?',
+                    tooltip: 'Returns wether the last test scope with the given name threw an error.',
+                    arguments: {
+                        NAME: { type: ArgumentType.STRING, defaultValue: 'test for my custom block' }
+                    }
+                },
+                {
+                    opcode: 'getTestScopeError',
+                    blockType: BlockType.REPORTER,
+                    text: 'error of last test named [NAME]',
+                    tooltip: 'Returns the error of the last test scope with the given name.',
                     arguments: {
                         NAME: { type: ArgumentType.STRING, defaultValue: 'test for my custom block' }
                     }
@@ -460,12 +500,12 @@ class TestRunner {
                     opcode: 'assertCustomIdType',
                     blockType: BlockType.COMMAND,
                     text: 'assert custom id of [VALUE] is [EXPECTED]',
-                    tooltip: 'Checks the `customID` property of a PM custom type. This also supports custom types from uncommon or new extensions.',
+                    tooltip: 'For advanced users. Checks the `customID` property of a PM custom type. This also supports custom types from uncommon or new extensions.',
                     arguments: {
                         VALUE: commonArguments.allowAnything,
                         EXPECTED: { type: ArgumentType.STRING, defaultValue: 'jwArray' }
                     }
-                },                
+                },
                 "---",
                 {
                     opcode: 'assertThrows',
@@ -504,8 +544,7 @@ class TestRunner {
             ],
             menus: {
                 expectedType: {
-                    acceptReporters: true,
-                    acceptReporters: true,
+                    acceptReporters: false,
                     items: [
                         "Boolean",
                         "Number",
@@ -589,9 +628,15 @@ class TestRunner {
                 compiler.source += `${EXTENSION_PREFIX}._testScopes.push(${nameLocal})\n`
                 compiler.source += `try {\ntry {\n`
                 addSubstackCode(compiler, node.SUBSTACK, imports)
+                compiler.source += `  ${EXTENSION_PREFIX}._testErrors[${nameLocal}] = null;\n`
+                compiler.source += `  ${EXTENSION_PREFIX}._registerTestComplete(${nameLocal});\n`
                 compiler.source += `} catch (${errLocal}) {\n`
-                compiler.source += `  throw ${EXTENSION_PREFIX}._wrapError(\`test scope \${${EXTENSION_PREFIX}.quote(${nameLocal})}:\`, ${errLocal});\n`
-                compiler.source += `}} finally {\n${EXTENSION_PREFIX}._testScopes.pop();\n}\n`
+                compiler.source += `  ${EXTENSION_PREFIX}._testErrors[${nameLocal}] = ${EXTENSION_PREFIX}`+
+                    `._wrapError(\`test scope \${${EXTENSION_PREFIX}.quote(${nameLocal})}:\`, ${errLocal});\n`
+                compiler.source += `  throw ${EXTENSION_PREFIX}._testErrors[${nameLocal}];\n`
+                compiler.source += `}} finally {\n`
+                compiler.source += `  ${EXTENSION_PREFIX}._testScopes.pop();\n`
+                compiler.source += `}\n`
             },
             assertThrows: (node, compiler, imports) => {
                 const errLocal = compiler.localVariables.next()
@@ -643,6 +688,50 @@ class TestRunner {
             "This block only works in compiled mode. " +
             "Make sure the Test Runner extension is registered with compiled block support."
         )
+    }
+
+    /** @param {Object} args */
+    forgetTestScopeErrors () {
+        this._testErrors = {}
+    }
+
+    /** @param {Object} args */
+    didTestRunAfterTest ({NAME, PREVIOUS_NAME}) {
+        const name = Cast.toString(NAME)
+        const previousName = Cast.toString(PREVIOUS_NAME)
+        const {timestamp: nameTimestamp, index: nameIndex} = this._testCompleteTimestamps[name] || {}
+        const {timestamp: previousTimestamp, index: previousIndex} = this._testCompleteTimestamps[previousName] || {}
+
+        if (nameTimestamp === undefined) return false
+        else if (previousTimestamp === undefined) return true
+        else if (nameTimestamp > previousTimestamp) {
+            return true
+        }
+        else if (nameTimestamp === previousTimestamp) {
+            // If the timestamps are equal, we can use the index to determine which test ran first.
+            return nameIndex > previousIndex
+        }
+        else {
+            return false
+        }
+    }
+
+    /** @param {Object} args */
+    didTestScopeError ({NAME}) {
+        const name = Cast.toString(NAME)
+        const error = this._testErrors[name]
+        return error !== undefined && error !== null
+    }
+
+    /** @param {Object} args */
+    getTestScopeError ({NAME}) {
+        const name = Cast.toString(NAME)
+        const error = this._testErrors[name]
+        if (error === undefined || error === null) {
+            return ""
+        } else {
+            return String(error) // Use String() to include "TestError:" prefix
+        }
     }
 
     /** @param {Object} args */
@@ -811,6 +900,16 @@ class TestRunner {
     _formatErrorLines (error) {
         if (!(error instanceof Error)) return [String(error)]
         return String(error.message).split("\n")
+    }
+
+    /**
+     * 
+     * @param {string} testName 
+     */
+    _registerTestComplete (testName) {
+        const timestamp = Date.now()
+        this._testCompleteTimestamps[testName] = {timestamp: timestamp, index: this._testCompleteCounter}
+        this._testCompleteCounter += 1
     }
 }
 

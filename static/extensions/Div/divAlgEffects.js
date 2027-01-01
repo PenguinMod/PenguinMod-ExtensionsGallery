@@ -97,7 +97,7 @@
 
     class Extension {
         constructor() {
-            if(!vm.divAlgEffects) {
+            if(!vm.divAlgEffects && !vm.runtime.pmVersion) {
                 const oldDescendStack = vm.exports.JSGenerator.prototype.descendStack
                 vm.exports.JSGenerator.prototype.descendStack = function(nodes, frame) {
                     return vm.divAlgEffects.descendStack.call(this, oldDescendStack, nodes, frame)
@@ -105,6 +105,9 @@
             }
             vm.divAlgEffects = divAlgEffects
             vm.runtime.registerCompiledExtensionBlocks('divAlgEffects', this.getCompileInfo());
+            // port compatibility
+            if(vm.runtime.pmVersion)
+                vm.extensionManager.extendCompiler("divAlgEffects", this.extendCompiler.bind(this));
         }
         getInfo = () => ({
             id: "divAlgEffects",
@@ -356,8 +359,12 @@
                       handlers = compiler.localVariables.next(),
                            res = compiler.localVariables.next();
                     const substack1 = descendSubstack(node.SUBSTACK1, compiler, new imports.Frame(false, null, true));
+                    const effName = (eff) => {
+                        const key = compiler.descendInput(eff).asString();
+                        return eff.kind == "constant" ? key : `[${key}]`
+                    }
                     const effCases = node.effCases.map(({eff, handler}) =>
-                     /*js*/`${compiler.descendInput(eff).asString()}: function*(divEffData, divEffResume, divEffRehandle) {\n`
+                     /*js*/`${effName(eff)}: function*(divEffData, divEffResume, divEffRehandle) {\n`
                           +`    ${descendSubstack(handler, compiler, new imports.Frame(false, "divAlgEffects.effHandlerCase", true))};\n`
                           +`},`
                     ).join("");
@@ -385,7 +392,8 @@
                     /*js*/`yield divEffResume(${compiler.descendInput(node.DATA).asUnknown()}, false);`
                 },
                 effResumeRet(node, compiler, imports) {
-                    if(!compiler.frames.some(f => f.parent === "divAlgEffects.effHandlerCase")) return;
+                    if(!compiler.frames.some(f => f.parent === "divAlgEffects.effHandlerCase")) 
+                        return new imports.TypedInput(`""`, imports.TYPE_UNKNOWN);
                     return new imports.TypedInput(
                         /*js*/`yield divEffResume(${compiler.descendInput(node.DATA).asUnknown()}, false)`,
                         imports.TYPE_UNKNOWN);
@@ -412,6 +420,20 @@
                 }
             }
         })
+
+        // port compatibility
+        extendCompiler() {
+            return {ir: {}, js: {
+                scriptStart() {
+                    if(!this.script.yields) return;
+                    if(this.isProcedure) this.source += 'return '
+                    this.source += 'yield* vm.divAlgEffects.effRun(function*(){\n' 
+                },
+                scriptEnd() {
+                    if(this.script.yields) this.source +='\n}());'
+                }, 
+            }};
+        }
 
         effPerform() {
             return "noop"

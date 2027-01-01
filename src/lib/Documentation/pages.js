@@ -25,6 +25,9 @@ import PageAuthPenguin from "./AuthPenguin.md?raw";
 // YeetYourFiles
 import PageYeetYourFiles from "./YeetYourFiles.md?raw";
 
+// iCastRays
+import PageICastRays from "./ICastRays.md?raw";
+
 import PageMoreTypes from "./More-Types.md?raw";
 
 // Boxed Physics
@@ -37,8 +40,19 @@ import PaintUtils from "./PaintUtils.md?raw";
 import Resolution from "./Resolution.md?raw";
 
 // Project Interfaces
-
 import ProjectInterfaces from "./ProjectInterfaces.md?raw";
+
+// Date Format V2
+import DateFormatV2 from "./DateFormatV2.md?raw";
+
+// ODE
+import ODE from "./ODE.md?raw";
+
+// TurboSynth
+import TurboSynth from "./TurboSynth.md?raw";
+
+// WebAssembly
+import PageWebAssembly from "./WebAssembly.md?raw";
 
 export default {
     // the key is the path to the docs page
@@ -65,6 +79,8 @@ export default {
     // YeetYourFiles
     "YeetYourFiles": PageYeetYourFiles,
 
+    "ICastRays": PageICastRays,
+
     "more-types": PageMoreTypes,
 
     // Boxed Physics
@@ -77,5 +93,16 @@ export default {
     "Resolution": Resolution,
 
     // Project Interfaces
-    "ProjectInterfaces": ProjectInterfaces
+    "ProjectInterfaces": ProjectInterfaces,
+
+    "DateFormatV2": DateFormatV2,
+
+    // ODE
+    "ODE": ODE,
+
+    // TurboSynth
+    "TurboSynth": TurboSynth,
+
+    // WebAssembly
+    "WebAssembly": PageWebAssembly
 };

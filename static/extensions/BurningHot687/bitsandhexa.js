@@ -102,7 +102,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     }
 
     getInfo() {
-      const hasJwArray = Boolean(extraFeaturesOn && vm.jwArray);
+      const hasJwArray = extraFeaturesOn && !!vm.jwArray;
       if (hasJwArray) jwArray = vm.jwArray;
       let extBlockArray = [
         {

@@ -175,13 +175,13 @@
           resolve();
         });
 
-        input.addEventListener('cancel', () => {
-          cleanup();
-          resolve();
-        });
-
-        input.click();
-      });
+       if (!this.player) {
+        const ruffle = window.RufflePlayer.newest();
+        this.player = ruffle.createPlayer();
+        this.player.style.width = '100%';
+        this.player.style.height = '100%';
+        this.player.style.pointerEvents = 'auto';
+      }
     }
 
     async loadSWF(args) {
